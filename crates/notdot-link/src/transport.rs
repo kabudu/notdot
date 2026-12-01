@@ -667,6 +667,10 @@ async fn serve_link(connection: Connection, peer: DeviceId, state: Arc<DesktopSt
                     serve_voice_turn(&state, &record, id, op, &mut send, &mut recv).await;
                     return;
                 }
+                ClientFrame::BeginVoice { id } => {
+                    serve_live_upload(&state, &record, id, &mut send, &mut recv).await;
+                    return;
+                }
                 ClientFrame::Resume { id, next } => {
                     match state.service.voice_resume(&peer, id, next) {
                         Ok(stream) => pump(stream, &mut send).await,
@@ -678,12 +682,14 @@ async fn serve_link(connection: Connection, peer: DeviceId, state: Arc<DesktopSt
                     }
                     return;
                 }
-                ClientFrame::Audio { id, .. } => ServerFrame::Failed {
-                    id,
-                    error: OpError::BadRequest {
-                        reason: "audio without a voice turn".into(),
-                    },
-                },
+                ClientFrame::Audio { id, .. } | ClientFrame::FinishVoice { id, .. } => {
+                    ServerFrame::Failed {
+                        id,
+                        error: OpError::BadRequest {
+                            reason: "audio without a voice turn".into(),
+                        },
+                    }
+                }
                 ClientFrame::Hello { versions } if versions.contains(&LINK_VERSION) => {
                     ServerFrame::Welcome {
                         version: LINK_VERSION,
@@ -820,6 +826,93 @@ async fn serve_voice_turn(
     pump(stream, send).await;
 }
 
+async fn serve_live_upload(
+    state: &DesktopState,
+    record: &DeviceRecord,
+    id: RequestId,
+    send: &mut iroh::endpoint::SendStream,
+    recv: &mut iroh::endpoint::RecvStream,
+) {
+    let reply = async {
+        if !record.allows(crate::pairing::Scope::Converse) {
+            return Err(OpError::Forbidden);
+        }
+        let upload = async {
+            let mut pcm = Vec::new();
+            loop {
+                match frame::read::<ClientFrame>(recv).await {
+                    Ok(Some(ClientFrame::Audio {
+                        id: chunk_id,
+                        pcm: chunk,
+                    })) if chunk_id == id && valid_upload_chunk(&chunk, pcm.len()) => {
+                        pcm.extend_from_slice(&chunk);
+                    }
+                    Ok(Some(ClientFrame::FinishVoice {
+                        id: finish_id,
+                        samples,
+                        sha256,
+                    })) if finish_id == id
+                        && !pcm.is_empty()
+                        && pcm.len() / 2 == samples as usize
+                        && crate::voice::audio_digest(&pcm) == sha256 =>
+                    {
+                        return Ok(Some((pcm, samples, sha256)));
+                    }
+                    Ok(None) | Err(LinkError::Io(_)) => return Ok(None),
+                    _ => {
+                        return Err(OpError::BadRequest {
+                            reason: "invalid voice upload".into(),
+                        });
+                    }
+                }
+            }
+        };
+        let Ok(upload) = tokio::time::timeout(VOICE_UPLOAD_WAIT, upload).await else {
+            return Ok(());
+        };
+        let Some((pcm, samples, sha256)) = upload? else {
+            return Ok(());
+        };
+        let record = state
+            .authorize(record.device)
+            .map_err(|_| OpError::Forbidden)?;
+        let rate = crate::voice::VOICE_RATE;
+        let op = Op::VoiceTurn {
+            rate,
+            samples,
+            sha256,
+        };
+        let audio = crate::voice::VoiceAudio {
+            rate,
+            samples: crate::voice::samples(&pcm).unwrap_or_default(),
+        };
+        match state.service.voice_start(&record, id, op, audio) {
+            Ok(stream) => pump(stream, send).await,
+            Err(frame) => {
+                if frame::write(send, &frame).await.is_ok() {
+                    let _ = send.finish();
+                }
+            }
+        }
+        Ok(())
+    }
+    .await;
+    if let Err(error) = reply
+        && frame::write(send, &ServerFrame::Failed { id, error })
+            .await
+            .is_ok()
+    {
+        let _ = send.finish();
+    }
+}
+
+fn valid_upload_chunk(chunk: &[u8], previous_bytes: usize) -> bool {
+    !chunk.is_empty()
+        && chunk.len().is_multiple_of(2)
+        && chunk.len() <= crate::voice::AUDIO_CHUNK_BYTES
+        && previous_bytes + chunk.len() <= crate::voice::MAX_VOICE_SAMPLES as usize * 2
+}
+
 async fn pump(mut stream: crate::voice::VoiceStream, send: &mut iroh::endpoint::SendStream) {
     while let Some(frame) = stream.next().await {
         if frame::write(send, &frame).await.is_err() {
@@ -827,6 +920,57 @@ async fn pump(mut stream: crate::voice::VoiceStream, send: &mut iroh::endpoint::
         }
     }
     let _ = send.finish();
+}
+
+/// An in-progress upload. Dropping it before finish leaves no committed turn.
+pub struct VoiceUpload {
+    id: RequestId,
+    send: iroh::endpoint::SendStream,
+    recv: iroh::endpoint::RecvStream,
+    link: Link,
+    bytes: usize,
+    hash: sha2::Sha256,
+}
+
+impl VoiceUpload {
+    pub async fn send_pcm(&mut self, pcm: &[u8]) -> Result<(), LinkError> {
+        use sha2::Digest;
+        if !valid_upload_chunk(pcm, self.bytes) {
+            return Err(LinkError::BadRequest("invalid voice upload chunk"));
+        }
+        frame::write(
+            &mut self.send,
+            &ClientFrame::Audio {
+                id: self.id,
+                pcm: pcm.to_vec(),
+            },
+        )
+        .await?;
+        self.bytes += pcm.len();
+        self.hash.update(pcm);
+        Ok(())
+    }
+
+    pub async fn finish(mut self) -> Result<VoiceReplies, LinkError> {
+        use sha2::Digest;
+        if self.bytes == 0 {
+            return Err(LinkError::BadRequest("empty voice upload"));
+        }
+        frame::write(
+            &mut self.send,
+            &ClientFrame::FinishVoice {
+                id: self.id,
+                samples: (self.bytes / 2) as u32,
+                sha256: self.hash.finalize().into(),
+            },
+        )
+        .await?;
+        self.send.finish().map_err(|e| self.link.error(e))?;
+        Ok(VoiceReplies {
+            link: self.link,
+            recv: self.recv,
+        })
+    }
 }
 
 /// Where a connection's packets currently go.
@@ -1090,6 +1234,20 @@ impl Link {
         Ok(VoiceReplies {
             link: self.clone(),
             recv,
+        })
+    }
+
+    /// Open a capture upload on the authenticated link.
+    pub async fn begin_voice_upload(&self, id: RequestId) -> Result<VoiceUpload, LinkError> {
+        let (mut send, recv) = self.connection.open_bi().await.map_err(|e| self.error(e))?;
+        frame::write(&mut send, &ClientFrame::BeginVoice { id }).await?;
+        Ok(VoiceUpload {
+            id,
+            send,
+            recv,
+            link: self.clone(),
+            bytes: 0,
+            hash: Default::default(),
         })
     }
 

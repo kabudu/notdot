@@ -240,6 +240,39 @@ async fn cancel_stops_a_voice_turn_mid_reply_and_resuming_reports_it() {
     .unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn incremental_upload_commits_only_at_finish_and_replays_once() {
+    tokio::time::timeout(TIMEOUT, async {
+        let (_, relay_url, _guard) = run_relay_server().await.unwrap();
+        let (desktop, phone, addr) =
+            paired(&RelayMap::from(relay_url), SyntheticVoice::default()).await;
+        let link = phone.connect(addr).await.unwrap();
+        let pcm = request(1.2, 8000.0);
+        let id = RequestId::random();
+        let mut aborted = link.begin_voice_upload(id).await.unwrap();
+        aborted.send_pcm(&pcm[..640]).await.unwrap();
+        drop(aborted);
+
+        let mut upload = link.begin_voice_upload(id).await.unwrap();
+        for chunk in pcm.chunks(2560) {
+            upload.send_pcm(chunk).await.unwrap();
+        }
+        assert_eq!(desktop.service().synthetic().unwrap().voice_turns(), 0);
+        let (live, buffered) = tokio::join!(upload.finish(), link.voice_turn(id, &pcm));
+        for mut replies in [live.unwrap(), buffered.unwrap()] {
+            let mut got = Received::default();
+            got.read(&mut replies, None).await;
+            assert!(matches!(got.last, Some(ServerFrame::Done { .. })));
+        }
+        assert_eq!(desktop.service().synthetic().unwrap().voice_turns(), 1);
+        link.close();
+        phone.close().await;
+        desktop.close().await;
+    })
+    .await
+    .unwrap();
+}
+
 async fn final_of(link: &Link, id: RequestId, pcm: &[u8]) -> ServerFrame {
     let mut got = Received::default();
     let mut replies = link.voice_turn(id, pcm).await.unwrap();

@@ -127,6 +127,18 @@ pub enum ClientFrame {
     Cancel {
         id: RequestId,
     },
+    /// Begin uploading a 16 kHz mono PCM16 capture of as yet unknown length.
+    BeginVoice {
+        id: RequestId,
+    },
+    /// Seal the upload before executing the request. Closing the stream
+    /// without this frame discards the capture.
+    FinishVoice {
+        id: RequestId,
+        samples: u32,
+        #[serde(with = "crate::b64_32")]
+        sha256: [u8; 32],
+    },
     /// Request audio for a [`Op::VoiceTurn`] call, in order, after the call.
     Audio {
         id: RequestId,

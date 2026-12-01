@@ -639,6 +639,15 @@ impl Service {
         id: RequestId,
         op: &Op,
     ) -> Result<Option<VoiceStream>, ServerFrame> {
+        Self::voice_admit_locked(&self.lock(), device, id, op)
+    }
+
+    fn voice_admit_locked(
+        state: &State,
+        device: &DeviceRecord,
+        id: RequestId,
+        op: &Op,
+    ) -> Result<Option<VoiceStream>, ServerFrame> {
         let Op::VoiceTurn { rate, samples, .. } = op else {
             return Err(failed(
                 id,
@@ -662,7 +671,6 @@ impl Service {
             ));
         }
         let digest = op_digest(op);
-        let state = self.lock();
         if state.closed {
             return Err(failed(
                 id,
@@ -719,11 +727,11 @@ impl Service {
         op: Op,
         audio: VoiceAudio,
     ) -> Result<VoiceStream, ServerFrame> {
-        if let Some(stream) = self.voice_admit(device, id, &op)? {
+        let mut guard = self.lock();
+        if let Some(stream) = Self::voice_admit_locked(&guard, device, id, &op)? {
             return Ok(stream);
         }
         let digest = op_digest(&op);
-        let mut guard = self.lock();
         let state = &mut *guard;
         let calls = state.calls.entry(device.device).or_default();
         calls.pending.insert(id, digest);
