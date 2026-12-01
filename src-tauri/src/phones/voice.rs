@@ -76,16 +76,31 @@ async fn until_cancelled(cancelled: &mut watch::Receiver<bool>) {
 }
 
 /// Run one phone turn. `Ok(None)` if cancelled (the turn is stopped here).
+#[cfg(test)]
 pub async fn run(
     voice: &impl DesktopVoice,
     audio: VoiceAudio,
     sink: VoiceSink,
+    cancelled: watch::Receiver<bool>,
+) -> Result<Option<Value>, OpError> {
+    run_prepared(voice, audio, None, sink, cancelled).await
+}
+
+pub async fn run_prepared(
+    voice: &impl DesktopVoice,
+    audio: VoiceAudio,
+    transcript: Option<Result<String, OpError>>,
+    sink: VoiceSink,
     mut cancelled: watch::Receiver<bool>,
 ) -> Result<Option<Value>, OpError> {
     let transcription_started = Instant::now();
-    let heard = tokio::select! {
-        heard = voice.transcribe(&audio) => heard.map_err(unavailable)?,
-        _ = until_cancelled(&mut cancelled) => return Ok(None),
+    let live = transcript.is_some();
+    let heard = match transcript {
+        Some(result) => result?,
+        None => tokio::select! {
+            heard = voice.transcribe(&audio) => heard.map_err(unavailable)?,
+            _ = until_cancelled(&mut cancelled) => return Ok(None),
+        },
     };
     let heard = heard.trim().to_owned();
     if heard.is_empty() {
@@ -144,7 +159,7 @@ pub async fn run(
                 let model_sentence_ms = synthesis_started.duration_since(model_started).as_millis();
                 let synthesis_ms = synthesis_started.elapsed().as_millis();
                 eprintln!(
-                    "notdot phone voice: transcription_ms={transcription_ms} model_ack_ms={model_ack_ms} model_sentence_ms={model_sentence_ms} synthesis_ms={synthesis_ms}"
+                    "notdot phone voice: live={live} post_upload_transcription_ms={transcription_ms} model_ack_ms={model_ack_ms} model_sentence_ms={model_sentence_ms} synthesis_ms={synthesis_ms}"
                 );
             }
             for event in audio_events(clip, &spoken.0, &spoken.1) {

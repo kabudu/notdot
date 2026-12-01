@@ -333,6 +333,62 @@ async fn run_stream_with_prelude(
     stream.close().await;
     Completion { result, stats }
 }
+/// Recognise verified PCM chunks as they arrive. Channel EOF seals the
+/// upload; the caller drops this future on a partial or invalid upload.
+#[cfg(feature = "phones")]
+pub(crate) async fn recognise_phone_stream(
+    backend: &dyn notdot_voice::VoiceBackend,
+    audio: mpsc::Receiver<Vec<u8>>,
+    valid: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, VoiceError> {
+    let stream = backend
+        .start_transcription(notdot_link::voice::VOICE_RATE)
+        .await?;
+    feed_phone_stream(stream, audio, valid).await
+}
+
+#[cfg(feature = "phones")]
+async fn feed_phone_stream(
+    mut stream: Box<dyn notdot_voice::realtime::StreamingTranscriber>,
+    mut audio: mpsc::Receiver<Vec<u8>>,
+    valid: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, VoiceError> {
+    let started = Instant::now();
+    let result = async {
+        loop {
+            let packet = audio.recv().await;
+            if !valid() {
+                return Err(VoiceError::new(
+                    VoiceErrorKind::Refused,
+                    "Voice access was revoked",
+                ));
+            }
+            match packet {
+                Some(pcm) => {
+                    for chunk in pcm.chunks(2560) {
+                        stream.send(chunk).await?;
+                    }
+                }
+                None => {
+                    let sealed = Instant::now();
+                    let result = stream.commit().await;
+                    if cfg!(debug_assertions) {
+                        let ingest_ms = sealed.duration_since(started).as_millis();
+                        let finalise_ms = sealed.elapsed().as_millis();
+                        eprintln!(
+                            "notdot phone Flux: ingest_ms={ingest_ms} finalise_ms={finalise_ms}"
+                        );
+                    }
+                    return result;
+                }
+            }
+        }
+    }
+    .await;
+    stream.close().await;
+    result
+}
+
 /// Feed a completed phone capture to the same streaming recogniser as the desktop mic.
 #[cfg(feature = "phones")]
 pub(crate) async fn recognise_buffered_pcm(
@@ -708,6 +764,38 @@ mod tests {
         let stats = completion.stats.unwrap();
         assert_eq!(stats.audio_chunks, 5180);
         assert_eq!(stats.committed_segments, 1);
+    }
+
+    #[cfg(feature = "phones")]
+    #[tokio::test]
+    async fn phone_recogniser_reads_audio_before_seal_and_commits_after() {
+        let (tx, rx) = mpsc::channel(1);
+        let reading = Arc::new(tokio::sync::Notify::new());
+        let worker = tokio::spawn({
+            let reading = reading.clone();
+            async move {
+                feed_phone_stream(
+                    Box::new(MockStream {
+                        continuous: true,
+                        commits: 0,
+                        bytes: 0,
+                    }),
+                    rx,
+                    &|| {
+                        reading.notify_one();
+                        true
+                    },
+                )
+                .await
+            }
+        });
+        tx.send(vec![0; 2560]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), reading.notified())
+            .await
+            .unwrap();
+        assert!(!worker.is_finished());
+        drop(tx);
+        assert_eq!(worker.await.unwrap().unwrap(), "segment1");
     }
 
     #[tokio::test]

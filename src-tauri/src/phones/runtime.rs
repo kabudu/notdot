@@ -566,10 +566,59 @@ impl Backend for AppBackend {
             ))
         })
     }
+    fn prepare_voice(
+        &self,
+        profile: String,
+        audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        let state = self.state();
+        Box::pin(async move {
+            let state = state.ok()?;
+            let settings = state.snapshot.lock().await.settings.clone();
+            if settings.transcription_id() != "deepgram" {
+                return None;
+            }
+            Some(
+                async {
+                    let profile = ProfileId::parse(&profile).map_err(|_| OpError::Forbidden)?;
+                    let identity = state
+                        .speakers
+                        .device_lock(&profile, "phone-live")
+                        .map_err(unavailable)?;
+                    let valid = || {
+                        state.speakers.validate(&identity).is_ok() && state.context().id == profile
+                    };
+                    if !valid() || settings.microphone_muted {
+                        return Err(OpError::Forbidden);
+                    }
+                    let _permit = state.voice_gate.try_acquire().map_err(|_| OpError::Busy)?;
+                    let generation = state.quota.generation();
+                    let backend = crate::recognition_backend_for_settings(&state, &settings)
+                        .await
+                        .map_err(unavailable)?;
+                    if !valid() || state.snapshot.lock().await.settings.microphone_muted {
+                        return Err(OpError::Forbidden);
+                    }
+                    state.wake.pause_all();
+                    let result = crate::transcription::recognise_phone_stream(
+                        backend.as_ref(),
+                        audio,
+                        &valid,
+                    )
+                    .await;
+                    crate::quota::finish(&state, "deepgram", generation, "stt", result)
+                        .await
+                        .map_err(unavailable)
+                }
+                .await,
+            )
+        })
+    }
     fn voice_turn(
         &self,
         profile: String,
         audio: VoiceAudio,
+        transcript: Option<Result<String, OpError>>,
         reply: VoiceSink,
         cancelled: watch::Receiver<bool>,
     ) -> BoxFuture<Result<Option<Value>, OpError>> {
@@ -582,7 +631,7 @@ impl Backend for AppBackend {
                 profile,
                 request_id: uuid::Uuid::new_v4().to_string(),
             };
-            super::voice::run(&voice, audio, reply, cancelled).await
+            super::voice::run_prepared(&voice, audio, transcript, reply, cancelled).await
         })
     }
     fn reset_memory(&self, profile: String) -> BoxFuture<Result<u64, OpError>> {

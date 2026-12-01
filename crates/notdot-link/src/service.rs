@@ -80,6 +80,16 @@ pub trait Backend: Send + Sync + 'static {
     ) -> BoxFuture<Result<Option<serde_json::Value>, OpError>>;
     /// Erase the profile's memories; returns how many were removed.
     fn reset_memory(&self, profile: String) -> BoxFuture<Result<u64, OpError>>;
+    /// Optionally recognise audio before it is sealed. EOF means the validated
+    /// upload is complete. Dropping the future discards an incomplete upload.
+    fn prepare_voice(
+        &self,
+        _profile: String,
+        _audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        Box::pin(std::future::ready(None))
+    }
+
     /// One voice turn: transcribe `audio`, answer it for `profile` and
     /// write the reply to `reply` as it is produced. `Ok(None)` if
     /// `cancelled` was set before it finished. The default refuses.
@@ -87,6 +97,7 @@ pub trait Backend: Send + Sync + 'static {
         &self,
         _profile: String,
         _audio: VoiceAudio,
+        _transcript: Option<Result<String, OpError>>,
         _reply: VoiceSink,
         _cancelled: watch::Receiver<bool>,
     ) -> BoxFuture<Result<Option<serde_json::Value>, OpError>> {
@@ -210,6 +221,7 @@ impl Backend for Arc<SyntheticBackend> {
         &self,
         _profile: String,
         audio: VoiceAudio,
+        _transcript: Option<Result<String, OpError>>,
         reply: VoiceSink,
         cancelled: watch::Receiver<bool>,
     ) -> BoxFuture<Result<Option<serde_json::Value>, OpError>> {
@@ -717,6 +729,30 @@ impl Service {
         Ok(None)
     }
 
+    pub(crate) fn prepare_voice(
+        &self,
+        device: &DeviceRecord,
+        id: RequestId,
+        audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        let should_prepare = {
+            let state = self.lock();
+            !state.closed
+                && !state
+                    .voice
+                    .get(&device.device)
+                    .is_some_and(|runs| runs.get(&id).is_some() || runs.running().is_some())
+                && !state.calls.get(&device.device).is_some_and(|calls| {
+                    calls.recorded.contains_key(&id) || calls.pending.contains_key(&id)
+                })
+        };
+        if should_prepare {
+            self.backend.prepare_voice(device.profile.id.clone(), audio)
+        } else {
+            Box::pin(std::future::ready(None))
+        }
+    }
+
     /// Start an admitted voice turn with its checked audio and return its
     /// reply stream. Written down before it runs, like other side effects,
     /// so a turn interrupted by a restart is never run twice.
@@ -726,6 +762,7 @@ impl Service {
         id: RequestId,
         op: Op,
         audio: VoiceAudio,
+        preparation: Option<BoxFuture<Option<Result<String, OpError>>>>,
     ) -> Result<VoiceStream, ServerFrame> {
         let mut guard = self.lock();
         if let Some(stream) = Self::voice_admit_locked(&guard, device, id, &op)? {
@@ -762,9 +799,28 @@ impl Service {
                 }
             }
             let interrupted = Interrupted(run.clone(), id);
-            let outcome = backend
-                .voice_turn(profile, audio, VoiceSink(run.clone()), cancelled)
-                .await;
+            let mut cancelled = cancelled;
+            let outcome = async {
+                let transcript = if let Some(preparation) = preparation {
+                    tokio::select! {
+                        biased;
+                        _ = cancelled.wait_for(|value| *value) => return Ok(None),
+                        result = preparation => result,
+                    }
+                } else {
+                    None
+                };
+                backend
+                    .voice_turn(
+                        profile,
+                        audio,
+                        transcript,
+                        VoiceSink(run.clone()),
+                        cancelled,
+                    )
+                    .await
+            }
+            .await;
             let frame = match outcome {
                 Ok(Some(result)) => ServerFrame::Done { id, result },
                 Ok(None) => ServerFrame::Cancelled { id },

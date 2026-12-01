@@ -817,7 +817,7 @@ async fn serve_voice_turn(
                 rate: *rate,
                 samples: crate::voice::samples(&pcm).unwrap_or_default(),
             };
-            match state.service.voice_start(record, id, op, audio) {
+            match state.service.voice_start(record, id, op, audio, None) {
                 Ok(stream) => stream,
                 Err(frame) => return refuse(send, frame).await,
             }
@@ -837,6 +837,8 @@ async fn serve_live_upload(
         if !record.allows(crate::pairing::Scope::Converse) {
             return Err(OpError::Forbidden);
         }
+        let (chunks, receiver) = tokio::sync::mpsc::channel(16);
+        let mut preparation = state.service.prepare_voice(record, id, receiver);
         let upload = async {
             let mut pcm = Vec::new();
             loop {
@@ -846,6 +848,7 @@ async fn serve_live_upload(
                         pcm: chunk,
                     })) if chunk_id == id && valid_upload_chunk(&chunk, pcm.len()) => {
                         pcm.extend_from_slice(&chunk);
+                        let _ = chunks.send(chunk).await;
                     }
                     Ok(Some(ClientFrame::FinishVoice {
                         id: finish_id,
@@ -867,12 +870,23 @@ async fn serve_live_upload(
                 }
             }
         };
-        let Ok(upload) = tokio::time::timeout(VOICE_UPLOAD_WAIT, upload).await else {
-            return Ok(());
+        let (upload, early_result) = {
+            let upload = tokio::time::timeout(VOICE_UPLOAD_WAIT, upload);
+            tokio::pin!(upload);
+            tokio::select! {
+                result = &mut preparation => (upload.await, Some(result)),
+                result = &mut upload => (result, None),
+            }
         };
+        let Ok(upload) = upload else { return Ok(()) };
         let Some((pcm, samples, sha256)) = upload? else {
             return Ok(());
         };
+        // EOF tells the recogniser to finalise only after the seal is verified.
+        drop(chunks);
+        if let Some(result) = early_result {
+            preparation = Box::pin(std::future::ready(result));
+        }
         let record = state
             .authorize(record.device)
             .map_err(|_| OpError::Forbidden)?;
@@ -886,7 +900,10 @@ async fn serve_live_upload(
             rate,
             samples: crate::voice::samples(&pcm).unwrap_or_default(),
         };
-        match state.service.voice_start(&record, id, op, audio) {
+        match state
+            .service
+            .voice_start(&record, id, op, audio, Some(preparation))
+        {
             Ok(stream) => pump(stream, send).await,
             Err(frame) => {
                 if frame::write(send, &frame).await.is_ok() {
