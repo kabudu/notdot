@@ -220,6 +220,28 @@ impl RequestCapture {
         self.push_pcm16(pcm)
     }
 
+    /// Return a stable prefix of accepted speech, starting at a byte offset.
+    /// Keep enough trailing silence private to allow the final trim.
+    pub fn streamable_pcm(&self, offset: u32) -> Vec<u8> {
+        let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if Capture::ms(c.speech) < MIN_SPEECH_MS || !offset.is_multiple_of(2) {
+            return Vec::new();
+        }
+        let trim = if c.state == CaptureState::Speaking {
+            c.silence.saturating_sub((REQUEST_RATE / 5) as usize)
+        } else {
+            0
+        };
+        let end = c.pcm.len().saturating_sub(trim);
+        let start = offset as usize / 2;
+        c.pcm
+            .get(start..end)
+            .unwrap_or_default()
+            .iter()
+            .flat_map(|s| s.to_le_bytes())
+            .collect()
+    }
+
     /// Duration since the last frame classified as speech in this capture.
     pub fn trailing_silence_ms(&self) -> u32 {
         let capture = self.0.lock().unwrap_or_else(|e| e.into_inner());

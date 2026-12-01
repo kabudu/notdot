@@ -2,6 +2,9 @@ package dev.notdot.mobile
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.notdot_mobile_core.CaptureState
@@ -19,6 +22,13 @@ interface VoiceTurnClient {
     suspend fun ensureConnected()
     suspend fun turn(requestId: String, pcm16: ByteArray, listener: VoiceReplyListener): VoiceTurnResult
     suspend fun cancel(requestId: String)
+    suspend fun beginUpload(requestId: String): LiveVoiceUpload? = null
+}
+
+interface LiveVoiceUpload {
+    suspend fun send(pcm: ByteArray)
+    suspend fun finish(pcm: ByteArray, listener: VoiceReplyListener): VoiceTurnResult
+    fun close()
 }
 
 /** Plays reply clips in order; `stopAll` drops anything queued or playing. */
@@ -43,6 +53,17 @@ class PhoneLinkClient(private val link: () -> PhoneLink?) : VoiceTurnClient {
             if (result == null || result == LinkRoute.DISCONNECTED) {
                 throw MobileException.Offline("Couldn't connect. Check that notdot is running on your computer and you're on the same Wi-Fi.")
             }
+        }
+    }
+    override suspend fun beginUpload(requestId: String): LiveVoiceUpload {
+        ensureConnected()
+        val link = current()
+        val upload = link.beginVoiceUpload(requestId)
+        return object : LiveVoiceUpload {
+            override suspend fun send(pcm: ByteArray) = upload.sendPcm(pcm)
+            override suspend fun finish(pcm: ByteArray, listener: VoiceReplyListener) =
+                link.finishVoiceUpload(upload, pcm, listener)
+            override fun close() = upload.destroy()
         }
     }
     /**
@@ -118,6 +139,16 @@ class VoiceTurns(
     @Volatile private var job: Job? = null
     @Volatile private var requestId: String? = null
 
+    private class LiveCapture(val id: String, val chunks: Channel<ByteArray>, val worker: Deferred<LiveVoiceUpload?>) {
+        var offset = 0u
+        fun abandon() {
+            chunks.cancel()
+            worker.cancel()
+        }
+    }
+    private var live: LiveCapture? = null
+    private var liveDisabled = false
+
     val listening: Boolean get() = capture != null
 
     /** A request is being sent or its reply is still arriving. */
@@ -128,6 +159,7 @@ class VoiceTurns(
     fun wake() {
         cancelCurrent()
         capture = RequestCapture()
+        liveDisabled = false
         ui(VoiceUi.Listening)
     }
 
@@ -137,14 +169,36 @@ class VoiceTurns(
         val state = try { current.pushPcm16(pcm16) } catch (e: MobileException) { return }
         synchronized(this) {
             if (capture !== current) return
+            val ending = state == CaptureState.DONE || state == CaptureState.TOO_LONG
+            if (!liveDisabled && (state == CaptureState.SPEAKING || ending)) {
+                val chunk = current.streamablePcm(live?.offset ?: 0u)
+                if (chunk.size >= 2560 || ending && chunk.isNotEmpty()) {
+                    val captureUpload = live ?: startUpload().also { live = it }
+                    for (start in chunk.indices step 2560) {
+                        val packet = chunk.copyOfRange(start, minOf(start + 2560, chunk.size))
+                        if (captureUpload.chunks.trySend(packet).isFailure) {
+                            captureUpload.abandon()
+                            live = null
+                            liveDisabled = true
+                            break
+                        }
+                        captureUpload.offset += packet.size.toUInt()
+                    }
+                }
+            }
             when (state) {
                 CaptureState.DONE, CaptureState.TOO_LONG -> {
                     capture = null
                     val trailingSilenceMs = current.trailingSilenceMs()
-                    send(current.takePcm16(), trailingSilenceMs)
+                    val liveCapture = live
+                    live = null
+                    liveCapture?.chunks?.close()
+                    send(current.takePcm16(), trailingSilenceMs, liveCapture)
                 }
                 CaptureState.NO_SPEECH -> {
                     capture = null
+                    live?.abandon()
+                    live = null
                     ui(VoiceUi.NothingHeard("I didn't hear a request. Tap and try speaking again."))
                 }
                 else -> {}
@@ -152,8 +206,28 @@ class VoiceTurns(
         }
     }
 
-    private fun send(pcm16: ByteArray, trailingSilenceMs: UInt) {
+    private fun startUpload(): LiveCapture {
         val id = newRequestId()
+        val chunks = Channel<ByteArray>(capacity = 32)
+        val worker = scope.async {
+            var upload: LiveVoiceUpload? = null
+            var complete = false
+            try {
+                upload = client.beginUpload(id) ?: return@async null
+                for (chunk in chunks) upload.send(chunk)
+                complete = true
+                upload
+            } catch (_: MobileException) {
+                null
+            } finally {
+                if (!complete) upload?.close()
+            }
+        }
+        return LiveCapture(id, chunks, worker)
+    }
+
+    private fun send(pcm16: ByteArray, trailingSilenceMs: UInt, liveCapture: LiveCapture?) {
+        val id = liveCapture?.id ?: newRequestId()
         requestId = id
         ui(VoiceUi.Connecting(trailingSilenceMs))
         val listener = object : VoiceReplyListener {
@@ -164,10 +238,21 @@ class VoiceTurns(
         }
         job = scope.launch {
             val outcome = try {
-                client.ensureConnected()
-                if (requestId != id) return@launch
-                ui(VoiceUi.Sending)
-                VoiceUi.Finished(client.turn(id, pcm16, listener))
+                val upload = liveCapture?.worker?.await()
+                if (upload != null) {
+                    try {
+                        if (requestId != id) return@launch
+                        ui(VoiceUi.Sending)
+                        VoiceUi.Finished(upload.finish(pcm16, listener))
+                    } finally {
+                        upload.close()
+                    }
+                } else {
+                    client.ensureConnected()
+                    if (requestId != id) return@launch
+                    ui(VoiceUi.Sending)
+                    VoiceUi.Finished(client.turn(id, pcm16, listener))
+                }
             } catch (e: MobileException) {
                 VoiceUi.Failed(e.plain())
             }
@@ -191,6 +276,8 @@ class VoiceTurns(
 
     private fun cancelCurrent() {
         capture = null
+        live?.abandon()
+        live = null
         sink.stopAll()
         val id = requestId ?: return
         requestId = null

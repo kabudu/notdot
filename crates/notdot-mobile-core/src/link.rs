@@ -407,6 +407,35 @@ impl PhoneLink {
         removed(self.call_with(id, op, Some(proof)).await?)
     }
 
+    /// Start an incremental upload once capture has detected speech.
+    pub async fn begin_voice_upload(
+        &self,
+        request_id: String,
+    ) -> Result<Arc<PhoneVoiceUpload>, MobileError> {
+        let id = parse_id(&request_id)?;
+        let link = self.state.lock().await.link.clone().ok_or_else(offline)?;
+        let upload = link.begin_voice_upload(id).await.map_err(link_error)?;
+        Ok(Arc::new(PhoneVoiceUpload {
+            request_id,
+            upload: Mutex::new(Some(upload)),
+        }))
+    }
+
+    /// Seal a live upload and receive its reply using the normal retry path.
+    pub async fn finish_voice_upload(
+        &self,
+        upload: Arc<PhoneVoiceUpload>,
+        pcm16: Vec<u8>,
+        listener: Arc<dyn VoiceReplyListener>,
+    ) -> Result<VoiceTurnResult, MobileError> {
+        let first = match upload.upload.lock().await.take() {
+            Some(inner) => inner.finish().await.ok(),
+            None => return Err(link_error("voice upload already finished")),
+        };
+        self.receive_voice_turn(upload.request_id.clone(), pcm16, listener, first)
+            .await
+    }
+
     /// Send one spoken request (16 kHz mono PCM16 LE, from
     /// `RequestCapture`) and stream the reply to `listener`: what was heard,
     /// reply text, and each reply audio clip as soon as it is complete, in
@@ -419,6 +448,19 @@ impl PhoneLink {
         request_id: String,
         pcm16: Vec<u8>,
         listener: Arc<dyn VoiceReplyListener>,
+    ) -> Result<VoiceTurnResult, MobileError> {
+        self.receive_voice_turn(request_id, pcm16, listener, None)
+            .await
+    }
+}
+
+impl PhoneLink {
+    async fn receive_voice_turn(
+        &self,
+        request_id: String,
+        pcm16: Vec<u8>,
+        listener: Arc<dyn VoiceReplyListener>,
+        mut first: Option<notdot_link::transport::VoiceReplies>,
     ) -> Result<VoiceTurnResult, MobileError> {
         let id = parse_id(&request_id)?;
         if pcm16.is_empty() || !pcm16.len().is_multiple_of(2) {
@@ -441,7 +483,9 @@ impl PhoneLink {
             // Before any of the reply arrived we can't tell whether the
             // request did; sending it again is safe (the computer runs a
             // request id once and replays its reply).
-            let opened = if reply.next == 0 {
+            let opened = if let Some(replies) = first.take() {
+                Ok(replies)
+            } else if reply.next == 0 {
                 link.voice_turn(id, &pcm16).await
             } else {
                 link.voice_resume(id, reply.next).await
@@ -496,7 +540,29 @@ impl PhoneLink {
             }
         }
     }
+}
 
+#[derive(uniffi::Object)]
+pub struct PhoneVoiceUpload {
+    request_id: String,
+    upload: Mutex<Option<notdot_link::transport::VoiceUpload>>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl PhoneVoiceUpload {
+    pub async fn send_pcm(&self, pcm: Vec<u8>) -> Result<(), MobileError> {
+        let mut upload = self.upload.lock().await;
+        upload
+            .as_mut()
+            .ok_or_else(|| link_error("voice upload already finished"))?
+            .send_pcm(&pcm)
+            .await
+            .map_err(link_error)
+    }
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl PhoneLink {
     /// Ask the computer to stop a voice turn. If the phone is offline, the
     /// turn is cancelled as soon as it reconnects. True if it was running.
     pub async fn cancel_voice(&self, request_id: String) -> Result<bool, MobileError> {
@@ -1668,7 +1734,34 @@ mod tests {
             let phone = PhoneLink::new();
             pair(&desktop, &phone, "owner").await;
             phone.connect(false).await.unwrap();
-            let pcm = captured_request();
+            use crate::voice::{CaptureState, RequestCapture, tests::tone};
+            let capture = RequestCapture::new();
+            let upload = phone.begin_voice_upload(new_request_id()).await.unwrap();
+            let mut uploaded = Vec::new();
+            let input = [
+                tone(300, 20.0),
+                tone(600, 6000.0),
+                tone(440, 20.0),
+                tone(650, 6000.0),
+                tone(1000, 20.0),
+            ]
+            .concat();
+            let mut sent_during_speech = false;
+            for packet in input.chunks(640) {
+                let state = capture.push_pcm16(packet.to_vec()).unwrap();
+                let chunk = capture.streamable_pcm(uploaded.len() as u32);
+                if !chunk.is_empty() {
+                    upload.send_pcm(chunk.clone()).await.unwrap();
+                    uploaded.extend_from_slice(&chunk);
+                    sent_during_speech |= state == CaptureState::Speaking;
+                }
+                if state == CaptureState::Done {
+                    break;
+                }
+            }
+            let pcm = capture.take_pcm16();
+            assert!(sent_during_speech);
+            assert_eq!(pcm, uploaded);
             let recorder = Arc::new(Recorder::default());
             // The network drops as soon as the reply starts.
             let dropper = {
@@ -1679,7 +1772,7 @@ mod tests {
                 })
             };
             let result = phone
-                .voice_turn(new_request_id(), pcm.clone(), recorder.clone())
+                .finish_voice_upload(upload, pcm.clone(), recorder.clone())
                 .await
                 .unwrap();
             dropper.await.unwrap();
