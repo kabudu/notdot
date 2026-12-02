@@ -2281,7 +2281,7 @@ mod tests {
                 );
             }
             assert!(!turn.is_finished());
-            backend.set_interruption("Stop. Stop.");
+            backend.set_interruption("A reply is playing. Stop.");
             assert_eq!(
                 phone
                     .probe_voice_interruption(

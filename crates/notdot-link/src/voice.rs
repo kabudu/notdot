@@ -57,11 +57,34 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
     {
         return Interruption::Ignore;
     }
-    if matches!(
+    let explicit_stop = matches!(
         heard.join(" ").as_str(),
-        "stop" | "please stop" | "stop talking" | "that's all" | "thats all" | "that is all"
-    ) || (heard.len() <= 3 && heard.iter().all(|word| word == "stop"))
-    {
+        "stop"
+            | "please stop"
+            | "stop talking"
+            | "stop please"
+            | "please stop talking"
+            | "that's all"
+            | "thats all"
+            | "that is all"
+    ) || (heard.len() <= 3 && heard.iter().all(|word| word == "stop"));
+
+    // A transcript can still include some speaker echo. Recover a single
+    // command only when every surrounding word matches the reply verbatim.
+    let echoed = |part: &[String]| {
+        part.is_empty() || spoken.windows(part.len()).any(|window| window == part)
+    };
+    let mixed_stop = heard.len() >= 4
+        && !heard
+            .iter()
+            .any(|word| matches!(word.as_str(), "don't" | "dont" | "not" | "never"))
+        && heard.iter().enumerate().any(|(index, word)| {
+            word == "stop"
+                && (index >= 3 || heard.len() - index > 3)
+                && echoed(&heard[..index])
+                && echoed(&heard[index + 1..])
+        });
+    if explicit_stop || mixed_stop {
         if heard.iter().any(|word| word == "stop") && spoken.iter().any(|word| word == "stop") {
             return Interruption::Ignore;
         }
@@ -80,6 +103,54 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
         return Interruption::Replace(transcript.trim().to_owned());
     }
     Interruption::Ignore
+}
+
+#[cfg(test)]
+mod interruption_tests {
+    use super::{Interruption, classify_interruption};
+
+    #[test]
+    fn a_single_stop_can_be_extracted_from_verbatim_reply_echo() {
+        let reply = "Water vapour rises when the air is warm. The droplets come together.";
+        for heard in [
+            "Water vapour rises. Stop.",
+            "Stop. The droplets come together.",
+            "When the air is warm, stop, the droplets come together.",
+            "Stop, please.",
+        ] {
+            assert_eq!(
+                classify_interruption(heard, reply),
+                Interruption::Stop,
+                "{heard}"
+            );
+        }
+        for heard in [
+            "Water vapour rises when the air is warm.",
+            "Water vapour rises but don't stop.",
+            "Water vapour, please stop.",
+            "I need to stop at the shop.",
+        ] {
+            assert_eq!(
+                classify_interruption(heard, reply),
+                Interruption::Ignore,
+                "{heard}"
+            );
+        }
+        assert_eq!(
+            classify_interruption(
+                "Water vapour rises. Stop.",
+                "Water vapour rises. Stop here."
+            ),
+            Interruption::Ignore
+        );
+        assert_eq!(
+            classify_interruption(
+                "Do not stop. The droplets come together.",
+                "Do not proceed. The droplets come together."
+            ),
+            Interruption::Ignore
+        );
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
