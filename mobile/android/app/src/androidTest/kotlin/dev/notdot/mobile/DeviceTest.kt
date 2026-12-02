@@ -96,7 +96,13 @@ class DeviceTest {
 
     @Test
     fun replyPlayerLetsEachClipDrainBeforeItAdvancesAndBecomesIdle() {
-        val wav = silentReply(100)
+        val sampleRate = 16_000
+        val sampleBytes = sampleRate * 2 / 10 // 100 ms of PCM16 silence
+        val wav = ByteBuffer.allocate(44 + sampleBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + sampleBytes).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2)
+            putShort(2).putShort(16).put("data".toByteArray()).putInt(sampleBytes)
+        }.array()
         val started = mutableListOf<Long>()
         val drained = CountDownLatch(1)
         val player = ReplyPlayer(
@@ -115,40 +121,6 @@ class DeviceTest {
         } finally {
             player.stopAll()
         }
-    }
-
-    @Test
-    fun interruptionHoldsPlaybackUntilTheOwningProbeResumesIt() {
-        val secondStarted = CountDownLatch(2)
-        val drained = CountDownLatch(1)
-        val player = ReplyPlayer(
-            onPlaybackStarted = { secondStarted.countDown() },
-            onPlaying = { if (!it) drained.countDown() },
-        )
-        val probe = Any()
-        try {
-            player.play(0u, "audio/wav", silentReply(700))
-            player.holdForInterruption(probe)
-            player.play(1u, "audio/wav", silentReply(100))
-            player.resumeAfterInterruption(Any())
-            assertFalse("An unrelated probe released the reply", secondStarted.await(1400, TimeUnit.MILLISECONDS))
-            assertTrue(player.playing)
-            player.resumeAfterInterruption(probe)
-            assertTrue("The queued clip did not resume", secondStarted.await(5, TimeUnit.SECONDS))
-            assertTrue("The resumed reply did not finish", drained.await(5, TimeUnit.SECONDS))
-        } finally {
-            player.stopAll()
-        }
-    }
-
-    private fun silentReply(durationMs: Int): ByteArray {
-        val sampleRate = 16_000
-        val sampleBytes = sampleRate * 2 * durationMs / 1000
-        return ByteBuffer.allocate(44 + sampleBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
-            put("RIFF".toByteArray()).putInt(36 + sampleBytes).put("WAVEfmt ".toByteArray())
-            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2)
-            putShort(2).putShort(16).put("data".toByteArray()).putInt(sampleBytes)
-        }.array()
     }
 
     private fun inflate(bytes: ByteArray, size: Int): ByteArray {

@@ -261,12 +261,6 @@ impl RequestCapture {
             .collect()
     }
 
-    /// Time actually classified as speech in the current candidate.
-    pub fn voiced_ms(&self) -> u32 {
-        let capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        Capture::ms(capture.speech)
-    }
-
     /// Duration since the last frame classified as speech in this capture.
     pub fn trailing_silence_ms(&self) -> u32 {
         let capture = self.0.lock().unwrap_or_else(|e| e.into_inner());

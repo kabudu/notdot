@@ -18,8 +18,6 @@ class ReplyPlayer(
     private val onPlaying: (Boolean) -> Unit = {},
 ) : ReplySink {
     private var audible = false
-    private var interruptionHold: Any? = null
-    private var pausedForInterruption = false
 
     /** A reply is sounding (or queued to). */
     val playing: Boolean get() = synchronized(this) { audible }
@@ -41,34 +39,7 @@ class ReplyPlayer(
     }
 
     @Synchronized
-    fun holdForInterruption(owner: Any) {
-        if (interruptionHold != null || !audible) return
-        interruptionHold = owner
-        val current = player ?: return
-        pausedForInterruption = runCatching {
-            if (!current.isPlaying) false else {
-                current.pause()
-                true
-            }
-        }.getOrDefault(false)
-    }
-
-    @Synchronized
-    fun resumeAfterInterruption(owner: Any) {
-        if (interruptionHold !== owner) return
-        interruptionHold = null
-        val current = player
-        if (current == null) next()
-        else if (pausedForInterruption) {
-            if (runCatching { current.start() }.isFailure) next()
-        }
-        pausedForInterruption = false
-    }
-
-    @Synchronized
     override fun stopAll() {
-        interruptionHold = null
-        pausedForInterruption = false
         finishPlayback?.let(main::removeCallbacks)
         finishPlayback = null
         queue.clear()
@@ -87,8 +58,6 @@ class ReplyPlayer(
     private fun next() {
         player?.release()
         player = null
-        pausedForInterruption = false
-        if (interruptionHold != null) return
         val clip = queue.removeFirstOrNull() ?: return sounding(false)
         sounding(true)
         val p = MediaPlayer()
