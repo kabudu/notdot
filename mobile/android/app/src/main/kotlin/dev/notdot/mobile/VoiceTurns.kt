@@ -51,7 +51,7 @@ class PhoneLinkClient(private val link: () -> PhoneLink?) : VoiceTurnClient {
                 null
             }
             if (result == null || result == LinkRoute.DISCONNECTED) {
-                throw MobileException.Offline("Couldn't connect. Check that notdot is running on your computer and you're on the same Wi-Fi.")
+                throw MobileException.Offline("Couldn't connect to your computer. Check that notdot is open there and both devices are online, then try again.")
             }
         }
     }
@@ -290,5 +290,14 @@ private fun VoiceTurnResult.toVoiceUi(): VoiceUi =
     else VoiceUi.Finished(this)
 
 /** The core's plain-language detail (every variant carries one). */
-fun MobileException.plain(): String =
-    message?.removePrefix("detail=")?.takeIf { it.isNotBlank() } ?: "Couldn't reach your computer."
+fun MobileException.plain(): String = when (this) {
+    is MobileException.Invalid -> detail
+    is MobileException.Link -> detail
+    is MobileException.Unpaired -> detail
+    is MobileException.Wake -> detail
+    is MobileException.Cancelled -> detail
+    is MobileException.Denied -> detail
+    is MobileException.Expired -> detail
+    is MobileException.Offline -> detail
+    is MobileException.Unavailable -> detail
+}

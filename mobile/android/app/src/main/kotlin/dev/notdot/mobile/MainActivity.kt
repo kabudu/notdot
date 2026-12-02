@@ -437,7 +437,7 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
                         if (route != LinkRoute.DISCONNECTED) onConnected()
                         "Linked ($route)"
                     }
-                    PairResult.Denied -> "The computer said no."
+                    PairResult.Denied -> "Pairing was declined on your computer. Scan a new QR code to try again."
                     is PairResult.Rejected -> result.reason
                 }
             } catch (e: MobileException.Unpaired) {
@@ -450,8 +450,12 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
                 NotdotState.link = link
                 NotdotState.linked = false
                 e.detail
-            } catch (e: Exception) {
-                e.message ?: "Could not link"
+            } catch (e: MobileException) {
+                e.plain()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                "Couldn't save the link on this phone. Unlock your phone and try pairing again."
             } finally {
                 pairing = false
             }

@@ -81,7 +81,7 @@ final class AppleAttester: StepUpAttester, @unchecked Sendable {
 
     func attest(request: AttestRequest) throws -> StepUpEvidence {
         guard StepUpKeyStore.hardwareAvailable else {
-            throw MobileError.Unavailable(detail: "This iPhone has no Secure Enclave available to notdot, so sensitive actions stay off.")
+            throw MobileError.Unavailable(detail: "Secure confirmation isn't available on this iPhone. Sensitive actions are off.")
         }
         guard AppAttest.supported else { throw AppAttest.unavailable }
         let store = StepUpKeyStore.fresh()
@@ -180,7 +180,7 @@ enum SensitiveOutcome: Equatable {
         case .offline(let text): "\(text) Try again when your computer is reachable; it won't be done twice."
         case .revoked(let text): text
         case .unavailable(let text): text
-        case .failed(let text): "Something went wrong: \(text)"
+        case .failed(let text): text
         }
     }
 
@@ -198,7 +198,7 @@ enum SensitiveOutcome: Equatable {
         case MobileError.Unpaired(let detail): .revoked(detail)
         case MobileError.Unavailable(let detail): .unavailable(detail)
         case MobileError.Link(let detail), MobileError.Invalid(let detail): .failed(detail)
-        default: .failed("\(error)")
+        default: .failed("Couldn't complete the action. Try again from this screen.")
         }
     }
 }

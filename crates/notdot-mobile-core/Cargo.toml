@@ -39,6 +39,7 @@ notdot-orb-gen = { path = "../notdot-orb-gen" }
 cc = "1"
 sha2 = "0.10"
 [dev-dependencies]
+iroh-relay = { version = "1.4", default-features = false, features = ["server"] }
 notdot-link = { path = "../notdot-link", features = ["test-attestation"] }
 notdot-orb-gen = { path = "../notdot-orb-gen" }
 hound = "3"

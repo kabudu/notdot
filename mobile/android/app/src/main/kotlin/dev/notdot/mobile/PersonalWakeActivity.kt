@@ -258,8 +258,8 @@ class PersonalWakeActivity : ComponentActivity() {
                             val s = summaryFor(d, it, forPhrase)
                             "Saved for “$forPhrase”: ${s.phraseTakes} recordings" +
                                 if (s.contrastLabels.isEmpty()) "" else ", similar: ${s.contrastLabels.joinToString()}"
-                        } catch (e: MobileException) {
-                            e.message ?: "Saved recordings cannot be used"
+                        } catch (_: MobileException) {
+                            "Couldn't use the saved wake examples. Try recording new examples."
                         }
                     }
                 },
@@ -451,7 +451,7 @@ class PersonalWakeActivity : ComponentActivity() {
                 if (e == null || id != enrolmentId) return@finish
                 val take = result.getOrElse {
                     // A setup or runtime problem, not a bad take: say so.
-                    message = takeProblem(d, it.message)
+                    message = takeProblem(d)
                     screen = Screen.Recording(target, false)
                     return@finish
                 }
@@ -493,7 +493,7 @@ class PersonalWakeActivity : ComponentActivity() {
                 else "Saved. Recording ${inconsistent.joinToString { (it.toInt() + 1).toString() }} sounded different from the others; re-record it if tries look wrong."
                 screen = Screen.Test
             }.onFailure {
-                message = "Not saved: ${it.message ?: "please try again"}. Anything saved before is unchanged."
+                message = "Couldn't save these examples. Try again. Your earlier examples are still saved."
             }
         }
         if (started) message = "Saving…"
@@ -518,7 +518,7 @@ class PersonalWakeActivity : ComponentActivity() {
         enrolment = null
         lastMatch = null
         coordinator.delete { result ->
-            message = result.fold({ "Deleted from this phone." }, { "Could not delete everything: ${it.message}. Try again." })
+            message = result.fold({ "Deleted from this phone." }, { "Couldn't delete all saved examples. Try again." })
             enrolmentId = coordinator.current()
             refreshSaved()
         }
@@ -565,7 +565,7 @@ class PersonalWakeActivity : ComponentActivity() {
                                 }
                             }
                         }.onFailure {
-                            message = it.message ?: "Could not compare"
+                            message = "Couldn't check that recording. Try again."
                             recordTrial(expected, "Comparison failed.", d)
                         }
                     }

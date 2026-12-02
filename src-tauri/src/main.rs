@@ -2366,6 +2366,7 @@ fn main() {
             phones::phones_remove,
             phones::phones_sensitive,
             phones::phones_set_settings,
+            phones::phones_set_relay,
             phones::phones_refresh_revocations,
             orb_input::orb_input_mode,
             snapshot,

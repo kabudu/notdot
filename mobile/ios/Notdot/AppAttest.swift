@@ -26,7 +26,7 @@ struct AppAttest {
     }
 
     static let unavailable = MobileError.Unavailable(
-        detail: "This iPhone can't prove to your computer that it's running the genuine notdot app (App Attest isn't available), so sensitive actions stay off.")
+        detail: "This iPhone couldn't verify notdot with Apple. Sensitive actions are off. Update notdot and try setting them up again.")
 
     /// A new attested key for `clientDataHash`. Blocks; call off the main
     /// thread. Returns the key id and the attestation object.
@@ -57,10 +57,10 @@ struct AppAttest {
         }
         // Attestation contacts Apple; give it a bounded wait.
         guard semaphore.wait(timeout: .now() + 60) == .success else {
-            throw MobileError.Offline(detail: "Apple's App Attest service didn't answer. Try again.")
+            throw MobileError.Unavailable(detail: "Apple didn't answer the security check. Try again in a moment.")
         }
         do { return try result.get() } catch let error as DCError where error.code == .serverUnavailable {
-            throw MobileError.Offline(detail: "Apple's App Attest service is unavailable. Try again later.")
+            throw MobileError.Unavailable(detail: "Apple's security check is unavailable. Try again later.")
         } catch let error as MobileError {
             throw error
         } catch {
@@ -84,7 +84,7 @@ struct AppAttest {
         let status = SecItemCopyMatching(query as CFDictionary, &result)
         if status == errSecItemNotFound { return nil }
         guard status == errSecSuccess, let data = result as? Data else {
-            throw MobileError.Unavailable(detail: "Couldn't read this phone's App Attest key (\(status)).")
+            throw MobileError.Unavailable(detail: "Couldn't read this phone's saved security settings. Unlock the phone and try again.")
         }
         return String(data: data, encoding: .utf8)
     }
@@ -96,14 +96,14 @@ struct AppAttest {
         item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else {
-            throw MobileError.Unavailable(detail: "Couldn't save this phone's App Attest key (\(status)).")
+            throw MobileError.Unavailable(detail: "Couldn't save secure confirmation on this phone. Unlock the phone and try again.")
         }
     }
 
     func clear() throws {
         let status = SecItemDelete(query as CFDictionary)
         guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw MobileError.Unavailable(detail: "Couldn't remove this phone's App Attest key (\(status)).")
+            throw MobileError.Unavailable(detail: "Couldn't clear this phone's secure confirmation. Unlock the phone and try again.")
         }
     }
 }

@@ -105,7 +105,7 @@ object StepUpKeys {
     /** The key's attestation chain, leaf first. */
     fun chain(alias: String): List<ByteArray> =
         keystore().getCertificateChain(alias)?.map { it.encoded }
-            ?: throw MobileException.Unavailable("This phone couldn't produce evidence for its key.")
+            ?: throw MobileException.Unavailable("This phone couldn't set up secure confirmation. Check for a phone update and try again.")
 
     private fun generate(alias: String, challenge: ByteArray, strongBox: Boolean) {
         val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
@@ -210,8 +210,8 @@ object StepUpKeys {
                                     BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
                                     BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
                                     BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE ->
-                                        MobileException.Unavailable(text.toString())
-                                    else -> MobileException.Denied(text.toString())
+                                        MobileException.Unavailable("Fingerprint or face confirmation isn't available. Check your phone's security settings and try again.")
+                                    else -> MobileException.Denied("Couldn't confirm the action. Unlock your phone and try again.")
                                 }
                                 done.countDown()
                             }

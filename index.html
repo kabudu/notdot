@@ -743,6 +743,14 @@
       <div id="phones-pending" role="region" aria-label="Pairing requests"></div>
       <div class="phone-link-actions"><button type="button" id="phones-refresh">Refresh phones</button><button type="button" id="phones-retry">Reconnect phones</button></div>
       <div id="phones-devices" role="region" aria-label="Paired phones"></div>
+      <details class="phone-verification" id="phones-relay-settings">
+       <summary>Connect away from home with your own relay</summary>
+       <p class="hint">Set up a server with the <a href="https://github.com/kabudu/notdot/blob/master/deploy/relay/SELF-HOST.md" target="_blank" rel="noreferrer">relay setup guide</a>, then paste its setup code here. Scan a fresh pairing QR code while your phone and computer are on the same Wi-Fi.</p>
+       <label for="phones-relay-code">Relay setup code</label><input id="phones-relay-code" type="password" autocomplete="off" spellcheck="false">
+       <p class="hint" id="phones-relay-address" hidden></p>
+       <div class="phone-link-actions"><button type="button" id="phones-relay-save">Save relay</button><button type="button" id="phones-relay-remove" disabled>Remove relay</button></div>
+       <p class="hint" id="phones-relay-message" role="status"></p>
+      </details>
       <details class="phone-verification"><summary>App verification settings</summary>
        <p class="hint">For prototype testing: list the exact app IDs and signing fingerprints you trust. An empty list refuses sensitive actions. Never copy a policy from someone you do not trust.</p>
        <label for="phones-android-package">Android app ID</label><input id="phones-android-package" placeholder="dev.notdot.mobile.prototype" autocomplete="off">

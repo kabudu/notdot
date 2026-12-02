@@ -4,7 +4,7 @@ use notdot_core::profiles::{ProfileId, Role};
 use notdot_link::{
     DeviceId,
     attest::{AttestationPolicy, android::AndroidApp, apple::AppleApp},
-    pairing::{DeviceProfile, ProfileRef},
+    pairing::{DeviceProfile, ProfileRef, RelayAccess, RelayToken},
     protocol::OpError,
     service::{Backend, BoxFuture, Settings},
     store::JsonFile,
@@ -22,12 +22,14 @@ use tokio::sync::{Mutex, watch};
 pub struct Phones {
     dir: PathBuf,
     settings_file: Result<JsonFile, String>,
+    relay_file: Result<JsonFile, String>,
     inner: Mutex<Inner>,
     refresh_gate: Mutex<()>,
     transitions: Mutex<()>,
 }
 struct Inner {
     settings: PhoneSettings,
+    relay: Option<RelayAccess>,
     desktop: Option<Desktop>,
     list: Option<notdot_link::attest::android::StatusList>,
     list_state: status_list::ListState,
@@ -63,6 +65,42 @@ fn phone_network(test_relay: Option<&std::ffi::OsStr>) -> Result<NetConfig, Stri
         insecure_test_relay: false,
         relay_roots: vec![],
     })
+}
+
+fn relay_setup(code: &str) -> Result<RelayAccess, String> {
+    let invalid = "Copy the complete relay setup code from your server and try again.";
+    if code.len() > 512 {
+        return Err(invalid.into());
+    }
+    let (url, token) = code
+        .trim()
+        .strip_prefix("notdot-relay:1:")
+        .and_then(|code| code.split_once('#'))
+        .ok_or(invalid)?;
+    let url = tauri::Url::parse(url).map_err(|_| invalid)?;
+    if url.scheme() != "https"
+        || url.host().is_none()
+        || url.path() != "/"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("Your relay needs an HTTPS address, such as https://relay.example.com.".into());
+    }
+    let token = RelayToken::try_from(token.to_owned()).map_err(str::to_owned)?;
+    Ok(RelayAccess {
+        url: url.to_string(),
+        token,
+    })
+}
+
+fn personal_network(access: &RelayAccess) -> Result<NetConfig, String> {
+    let mut network = phone_network(Some(std::ffi::OsStr::new(&access.url)))?;
+    network.relays = network
+        .relays
+        .map(|map| map.with_auth_token(access.token.as_str()));
+    Ok(network)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -129,6 +167,10 @@ impl Phones {
             }
         };
         let cached = status_list::load_cached(&dir);
+        let (relay_file, relay) = match JsonFile::open::<Option<RelayAccess>>(&dir, "relay.json") {
+            Ok((file, persisted)) => (Ok(file), persisted.flatten()),
+            Err(_) => (Err("Couldn't read your saved relay settings. Update notdot or restore the settings file before changing the relay.".into()), None),
+        };
         let mut list_state = status_list::ListState::default();
         if let Some((_, fetched)) = &cached {
             list_state.restore(*fetched);
@@ -136,10 +178,12 @@ impl Phones {
         Ok(Self {
             dir,
             settings_file,
+            relay_file,
             refresh_gate: Mutex::new(()),
             transitions: Mutex::new(()),
             inner: Mutex::new(Inner {
                 settings,
+                relay,
                 desktop: None,
                 list: cached.map(|(list, _)| list),
                 list_state,
@@ -201,12 +245,16 @@ impl Phones {
         };
         let weak = Arc::downgrade(state);
         let epochs = weak.clone();
-        let network = phone_network(phone_test_relay().as_deref())?;
+        let network = match &inner.relay {
+            Some(access) => personal_network(access)?,
+            None => phone_network(phone_test_relay().as_deref())?,
+        };
         let desktop = Desktop::bind_with(
             Some(secret),
             &network,
             notdot_link::service::system_clock(),
             DesktopOptions {
+                relay_access: inner.relay.clone(),
                 backend: Some(Arc::new(AppBackend(weak))),
                 state_dir: Some(self.dir.clone()),
                 epochs: Some(Arc::new(move |id| {
@@ -273,6 +321,33 @@ impl Phones {
         // Trust edits must not resurrect an earlier connection toggle.
         settings.enabled = self.inner.lock().await.settings.enabled;
         self.apply_settings(state, settings, false).await
+    }
+    pub async fn set_relay(
+        &self,
+        state: &Arc<AppState>,
+        code: Option<String>,
+    ) -> Result<(), String> {
+        let relay = code.as_deref().map(relay_setup).transpose()?;
+        let _transition = self.transitions.lock().await;
+        let enabled = {
+            let mut inner = self.inner.lock().await;
+            if inner.relay == relay {
+                return Ok(());
+            }
+            self.relay_file.as_ref().map_err(Clone::clone)?
+                .save(&relay).map_err(|_| "Couldn't save the relay. Check that notdot can write its settings and try again.")?;
+            inner.relay = relay;
+            inner.settings.enabled
+        };
+        self.stop_inner().await;
+        if enabled {
+            let result = self.start(state, None, false).await;
+            if let Err(error) = &result {
+                self.inner.lock().await.error = Some(error.clone());
+            }
+            result?;
+        }
+        Ok(())
     }
     async fn apply_settings(
         &self,
@@ -352,7 +427,7 @@ impl Phones {
                 .collect();
             devices = desktop.devices().iter().map(|d| json!({"id":hex(&d.device.0),"name":d.name,"profile":d.profile.id,"owner":d.device_profile == DeviceProfile::Owner,"step_up":desktop.step_up_state(d.device)})).collect();
         }
-        json!({"available":true,"running":inner.desktop.is_some(),"test_relay":phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
+        json!({"available":true,"running":inner.desktop.is_some(),"relay_url":inner.relay.as_ref().map(|access| &access.url),"test_relay":inner.relay.is_none() && phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
     }
     pub async fn create_offer(&self, state: &AppState, profile: &str) -> Result<Value, String> {
         let id = ProfileId::parse(profile)?;
@@ -365,7 +440,10 @@ impl Phones {
             .desktop
             .as_ref()
             .ok_or("Turn on phone connections first")?;
-        if phone_test_relay().is_some() && desktop.addr().relay_urls().next().is_none() {
+        if inner.relay.is_none()
+            && phone_test_relay().is_some()
+            && desktop.addr().relay_urls().next().is_none()
+        {
             return Err("The test relay is still connecting. Try again when it is ready.".into());
         }
         let qr = desktop
@@ -755,6 +833,39 @@ mod tests {
         ] {
             assert!(phone_network(Some(OsStr::new(invalid))).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn owner_relay_settings_are_private_and_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::state(dir.path());
+        let token = "ab".repeat(32);
+        let code = format!("notdot-relay:1:https://relay.example.test#{token}");
+        for invalid in [
+            format!("notdot-relay:1:http://relay.example.test#{token}"),
+            format!("notdot-relay:1:https://relay.example.test?token=x#{token}"),
+            format!("notdot-relay:1:https://foo:bar@relay.example.test#{token}"),
+            format!("notdot-relay:1:https://relay.example.test/elsewhere#{token}"),
+            "notdot-relay:1:https://relay.example.test#short".into(),
+        ] {
+            assert!(relay_setup(&invalid).is_err());
+        }
+        state.phones.set_relay(&state, Some(code)).await.unwrap();
+        let restored = Phones::open(dir.path()).unwrap();
+        let status = restored.status(&state).await;
+        assert_eq!(status["relay_url"], "https://relay.example.test/");
+        assert_eq!(status["running"], false);
+        assert!(!status.to_string().contains(&token));
+        restored.set_relay(&state, None).await.unwrap();
+        assert!(
+            Phones::open(dir.path())
+                .unwrap()
+                .inner
+                .lock()
+                .await
+                .relay
+                .is_none()
+        );
     }
 
     use notdot_core::profiles::Actor;

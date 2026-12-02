@@ -1,0 +1,3 @@
+{$NOTDOT_RELAY_DOMAIN} {
+	reverse_proxy relay:3340
+}

@@ -110,6 +110,7 @@ fn render(v: &Value) -> Result<(), String> {
         "phones-offer",
         "phones-save-policy",
         "phones-revocations",
+        "phones-relay-save",
     ] {
         if available {
             let _ = element(id).remove_attribute("disabled");
@@ -126,8 +127,24 @@ fn render(v: &Value) -> Result<(), String> {
         return Ok(());
     }
     input("phones-enable").set_checked(v["settings"]["enabled"].as_bool().unwrap_or(false));
+    let relay = v["relay_url"].as_str();
+    let address = element("phones-relay-address");
+    address.set_text_content(relay);
+    if relay.is_some() {
+        let _ = address.remove_attribute("hidden");
+        let _ = element("phones-relay-remove").remove_attribute("disabled");
+    } else {
+        let _ = address.set_attribute("hidden", "");
+        let _ = element("phones-relay-remove").set_attribute("disabled", "");
+    }
     status(v["error"].as_str().unwrap_or(if v["running"] == true {
-        if v["test_relay"] == true {
+        if relay.is_some() {
+            if v["relay_ready"] == true {
+                "Ready on Wi-Fi and through your relay."
+            } else {
+                "Ready on Wi-Fi. Your relay hasn’t connected yet."
+            }
+        } else if v["test_relay"] == true {
             if v["relay_ready"] == true {
                 "Ready on Wi-Fi and through the test relay."
             } else {
@@ -300,6 +317,8 @@ fn watch_pairing(generation: u64, invitation: String, offer: String, expires: f6
     }
 }
 pub fn reset() {
+    input("phones-relay-code").set_value("");
+    element("phones-relay-message").set_text_content(None);
     clear_qr();
     pairing_status("");
     for id in ["phones-pending", "phones-devices"] {
@@ -324,6 +343,48 @@ pub fn on_open() {
     spawn_local(refresh());
 }
 pub fn install() {
+    for (id, remove) in [("phones-relay-save", false), ("phones-relay-remove", true)] {
+        on(element(id).as_ref(), "click", move |_| {
+            let field = input("phones-relay-code");
+            let message = element("phones-relay-message");
+            let code = (!remove).then(|| field.value());
+            if code.as_deref().is_some_and(|code| code.trim().is_empty()) {
+                message.set_text_content(Some("Paste the setup code from your relay server."));
+                return;
+            }
+            field.set_value("");
+            let g = notes_panel::generation();
+            spawn_local(async move {
+                let result = call("phones_set_relay", json!({"code":code})).await;
+                if g != notes_panel::generation() {
+                    return;
+                }
+                match result {
+                    Ok(_) => {
+                        clear_qr();
+                        message.set_text_content(Some(if remove {
+                            "Relay removed. Phones can still connect on the same network."
+                        } else {
+                            "Relay saved. Scan a fresh QR code to give a phone access."
+                        }));
+                        refresh().await;
+                        if !remove && let Some(window) = web_sys::window() {
+                            let update = wasm_bindgen::closure::Closure::once_into_js(move || {
+                                if g == notes_panel::generation() {
+                                    spawn_local(refresh());
+                                }
+                            });
+                            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                                update.unchecked_ref(),
+                                2000,
+                            );
+                        }
+                    }
+                    Err(error) => message.set_text_content(Some(&error)),
+                }
+            });
+        });
+    }
     on(element("phones-enable").as_ref(), "change", |_| {
         let enabled = input("phones-enable").checked();
         let g = notes_panel::generation();

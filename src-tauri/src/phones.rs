@@ -301,6 +301,28 @@ pub async fn phones_set_settings(
 }
 
 #[tauri::command]
+pub async fn phones_set_relay(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<crate::AppState>>,
+    code: Option<String>,
+) -> Result<Value, String> {
+    if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
+        return Err("Open Settings on this computer to manage phones".into());
+    }
+    owner_here(&state)?;
+    #[cfg(feature = "phones")]
+    {
+        state.phones.set_relay(state.inner(), code).await?;
+        Ok(state.phones.status(&state).await)
+    }
+    #[cfg(not(feature = "phones"))]
+    {
+        let _ = code;
+        Err(UNAVAILABLE.into())
+    }
+}
+
+#[tauri::command]
 pub async fn phones_refresh_revocations(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<crate::AppState>>,

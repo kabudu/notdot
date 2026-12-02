@@ -248,6 +248,8 @@ pub enum PairFrame {
     Approved {
         profile: String,
         scopes: Vec<crate::pairing::Scope>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relay_access: Option<crate::pairing::RelayAccess>,
     },
     Denied,
     Rejected {

@@ -4283,6 +4283,7 @@ version = "0.8.2"
 dependencies = [
  "cc",
  "hound",
+ "iroh-relay",
  "notdot-link",
  "notdot-orb",
  "notdot-orb-gen",

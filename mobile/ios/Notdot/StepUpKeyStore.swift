@@ -95,8 +95,7 @@ struct StepUpKeyStore {
                 || CFErrorGetCode(failure) == LAError.systemCancel.rawValue {
                 throw MobileError.Cancelled(detail: "Not confirmed; nothing changed.")
             }
-            let detail = failure.map { CFErrorCopyDescription($0) as String } ?? "signing failed"
-            throw MobileError.Denied(detail: "Not confirmed: \(detail)")
+            throw MobileError.Denied(detail: "Couldn't confirm the action. Unlock your phone and try again.")
         }
         return signature
     }

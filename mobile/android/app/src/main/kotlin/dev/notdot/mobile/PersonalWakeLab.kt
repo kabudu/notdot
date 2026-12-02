@@ -189,16 +189,11 @@ enum class LabDetector(val id: String, val folder: String, val alias: String, va
 /**
  * What to tell the user when a take could not be processed at all (as
  * opposed to a take judged too quiet or too short): a setup or runtime
- * problem, worded so it is not mistaken for "say it again". [detail] is the
- * core's own error text (never audio or transcripts), shortened.
+ * problem that another recording alone cannot fix.
  */
-fun takeProblem(d: LabDetector, detail: String?): String {
-    val why = detail?.trim()?.take(160)?.ifEmpty { null } ?: "unknown error"
-    return when (d) {
-        LabDetector.PHONETIC -> "The phonetic experiment could not run ($why). Its model may be missing, damaged or " +
-            "not built into this app. Nothing was kept, and the original detector is unaffected."
-        LabDetector.MFCC -> "This recording could not be processed ($why). Nothing was kept."
-    }
+fun takeProblem(d: LabDetector): String = when (d) {
+    LabDetector.PHONETIC -> "The phonetic wake experiment couldn't start. Check that this build includes its wake model. The recording was discarded."
+    LabDetector.MFCC -> "Couldn't process the recording. Restart the app and try again."
 }
 
 /** Seals bytes for one file name (the name is bound into the tag). */

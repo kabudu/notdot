@@ -44,10 +44,46 @@ pub struct PhoneTaskStatus {
     pub detail: String,
 }
 
-fn link_error(error: impl std::fmt::Display) -> MobileError {
+fn link_error(detail: &str) -> MobileError {
     MobileError::Link {
-        detail: error.to_string(),
+        detail: detail.into(),
     }
+}
+
+fn transport_error(_: notdot_link::LinkError) -> MobileError {
+    link_error(
+        "Couldn't connect to your computer. Check that notdot is open there and both devices are online, then try again.",
+    )
+}
+
+fn pairing_rejected(reason: &str) -> &'static str {
+    match reason {
+        "that pairing code has expired or does not exist" => {
+            "That pairing code has expired. Show a new QR code on your computer and scan it."
+        }
+        "that pairing code was already used" => {
+            "That pairing code was already used. Show a new QR code on your computer and scan it."
+        }
+        _ => {
+            "Couldn't link this phone. Open notdot on your computer, show a new QR code and try again."
+        }
+    }
+}
+
+fn pairing_error(error: notdot_link::LinkError) -> MobileError {
+    use notdot_link::LinkError;
+    let detail = match error {
+        LinkError::BadQr(_) => {
+            "That code isn't a valid notdot pairing code. Scan the QR code shown on your computer."
+        }
+        LinkError::OfferUnavailable => {
+            pairing_rejected("that pairing code has expired or does not exist")
+        }
+        LinkError::OfferUsed => pairing_rejected("that pairing code was already used"),
+        LinkError::Connection(reason) => pairing_rejected(&reason),
+        _ => pairing_rejected(""),
+    };
+    link_error(detail)
 }
 
 struct State {
@@ -80,9 +116,14 @@ async fn retire(phone: Arc<Phone>) {
 /// plain-HTTP local development relay; release builds require https.
 fn net_for(desktop: &PairedDesktop, direct: bool) -> Result<NetConfig, MobileError> {
     let relays = match desktop.relay.as_ref() {
-        Some(url) => Some(
-            notdot_link::transport::relay_map(url, cfg!(debug_assertions)).map_err(link_error)?,
-        ),
+        Some(url) => {
+            let map = notdot_link::transport::relay_map(url, cfg!(debug_assertions))
+                .map_err(transport_error)?;
+            Some(match &desktop.relay_token {
+                Some(token) => map.with_auth_token(token.as_str()),
+                None => map,
+            })
+        }
         None => None,
     };
     Ok(NetConfig {
@@ -118,10 +159,16 @@ impl PhoneLink {
             .as_slice()
             .try_into()
             .map_err(|_| MobileError::Invalid {
-                detail: "identity must be 32 bytes".into(),
+                detail:
+                    "Couldn't read this phone's saved link. Link this phone to your computer again."
+                        .into(),
             })?;
         let paired = paired
-            .map(|text| PairedDesktop::decode(text.trim()).map_err(link_error))
+            .map(|text| {
+                PairedDesktop::decode(text.trim()).map_err(|_| link_error(
+                "Couldn't read this phone's saved link. Link this phone to your computer again.",
+            ))
+            })
             .transpose()?;
         Ok(Self::with(
             Some(iroh_key::Secret(SecretKey::from_bytes(&bytes))),
@@ -129,7 +176,7 @@ impl PhoneLink {
         ))
     }
 
-    /// The record to store after approval (no secrets), or none if unpaired.
+    /// The record to keep in secure storage after approval, or none if unpaired.
     pub async fn paired_record(&self) -> Option<String> {
         self.state
             .lock()
@@ -160,18 +207,18 @@ impl PhoneLink {
     /// Sensitive actions need a separate, attested step-up key
     /// ([`Self::set_up_step_up`]).
     pub async fn pair(&self, qr: String, name: String) -> Result<String, MobileError> {
-        let qr = QrPayload::decode(qr.trim()).map_err(link_error)?;
+        let qr = QrPayload::decode(qr.trim()).map_err(pairing_error)?;
         let net = net_for(&PairedDesktop::from_qr(&qr), true)?;
         let secret = self.state.lock().await.secret.clone();
         let phone = Arc::new(
             Phone::bind(secret.map(|s| s.0), &net)
                 .await
-                .map_err(link_error)?,
+                .map_err(transport_error)?,
         );
         let pairing = match phone
             .pair(
                 &qr,
-                paired_addr(&PairedDesktop::from_qr(&qr)).map_err(link_error)?,
+                paired_addr(&PairedDesktop::from_qr(&qr)).map_err(transport_error)?,
                 &name,
             )
             .await
@@ -179,7 +226,7 @@ impl PhoneLink {
             Ok(pairing) => pairing,
             Err(error) => {
                 retire(phone).await;
-                return Err(link_error(error));
+                return Err(pairing_error(error));
             }
         };
         let sas = pairing.sas.to_string();
@@ -198,37 +245,54 @@ impl PhoneLink {
 
     /// Wait for the owner to approve or deny on the desktop.
     pub async fn await_approval(&self) -> Result<PairResult, MobileError> {
-        let (qr, pairing, phone) = self
-            .state
-            .lock()
-            .await
-            .pending
-            .take()
-            .ok_or_else(|| link_error("no pairing in progress"))?;
+        let (qr, pairing, phone) = self.state.lock().await.pending.take().ok_or_else(|| {
+            link_error("Show a new QR code on your computer and scan it to start pairing.")
+        })?;
         let outcome = pairing.outcome().await;
+        let mut paired = PairedDesktop::from_qr(&qr);
         let result = match outcome {
-            Ok(PairFrame::Approved { profile, .. }) => PairResult::Approved { profile },
+            Ok(PairFrame::Approved {
+                profile,
+                relay_access,
+                ..
+            }) => {
+                if let Some(access) = relay_access {
+                    paired.relay = Some(access.url);
+                    paired.relay_token = Some(access.token);
+                }
+                PairResult::Approved { profile }
+            }
             Ok(PairFrame::Denied) => PairResult::Denied,
-            Ok(PairFrame::Rejected { reason }) => PairResult::Rejected { reason },
+            Ok(PairFrame::Rejected { reason }) => PairResult::Rejected {
+                reason: pairing_rejected(&reason).into(),
+            },
             Ok(PairFrame::AwaitingApproval { .. }) => PairResult::Rejected {
-                reason: "unexpected reply".into(),
+                reason: pairing_rejected("").into(),
             },
             Err(error) => {
                 retire(phone).await;
-                return Err(link_error(error));
+                return Err(pairing_error(error));
             }
         };
         if matches!(result, PairResult::Approved { .. }) {
+            // The setup connection used the local network. Recreate its
+            // endpoint with the approved relay code before going online.
+            let rebind = paired.relay_token.is_some();
             let (old_phone, old_link) = {
                 let mut state = self.state.lock().await;
-                state.paired = Some(PairedDesktop::from_qr(&qr));
-                (state.phone.replace((phone, false)), state.link.take())
+                state.paired = Some(paired);
+                let previous = state.phone.take();
+                state.phone = (!rebind).then(|| (phone.clone(), false));
+                (previous, state.link.take())
             };
             if let Some(link) = old_link {
                 link.close();
             }
             if let Some((old, _)) = old_phone {
                 retire(old).await;
+            }
+            if rebind {
+                retire(phone).await;
             }
         } else {
             retire(phone).await;
@@ -244,7 +308,7 @@ impl PhoneLink {
             let qr = state
                 .paired
                 .clone()
-                .ok_or_else(|| link_error("not paired"))?;
+                .ok_or_else(|| link_error("Link this phone to your computer first."))?;
             let current = state
                 .phone
                 .as_ref()
@@ -258,12 +322,12 @@ impl PhoneLink {
                 Arc::new(
                     Phone::bind(secret.map(|s| s.0), &net_for(&qr, !relay_only)?)
                         .await
-                        .map_err(link_error)?,
+                        .map_err(transport_error)?,
                 ),
                 true,
             ),
         };
-        let mut addr = paired_addr(&qr).map_err(link_error)?;
+        let mut addr = paired_addr(&qr).map_err(transport_error)?;
         if relay_only {
             addr = notdot_link::transport::relay_only(&addr);
         }
@@ -308,7 +372,7 @@ impl PhoneLink {
         let reply = self.call(id, Op::AddNote { text }).await?;
         match reply {
             ServerFrame::Done { result, .. } => Ok(result["note"].as_u64().unwrap_or(0)),
-            other => Err(link_error(format!("{other:?}"))),
+            other => Err(refused(other)),
         }
     }
 
@@ -323,7 +387,7 @@ impl PhoneLink {
                         .collect()
                 })
                 .unwrap_or_default()),
-            other => Err(link_error(format!("{other:?}"))),
+            other => Err(refused(other)),
         }
     }
 
@@ -408,21 +472,25 @@ impl PhoneLink {
             .await?
         {
             ServerFrame::Done { result, .. } => notdot_link::stepup::challenge_nonce(&result)
-                .ok_or_else(|| link_error("the computer sent a malformed challenge"))?,
+                .ok_or_else(|| {
+                    link_error("Your computer couldn’t start the security check. Try again.")
+                })?,
             other => return Err(refused(other)),
         };
         let request = attest_request(desktop, phone, nonce);
         // Key generation and App Attest can take a while; keep the runtime free.
         let evidence = tokio::task::spawn_blocking(move || attester.attest(request))
             .await
-            .map_err(|_| link_error("setting up the key stopped"))??
+            .map_err(|_| {
+                link_error("Setup was interrupted. Try setting up sensitive actions again.")
+            })??
             .into_wire()?;
         match self
             .call(RequestId::random(), Op::StepUpEnroll { nonce, evidence })
             .await?
         {
             ServerFrame::Done { result, .. } => StepUpProtection::from_wire(&result["protection"])
-                .ok_or_else(|| link_error("the computer sent a malformed reply")),
+                .ok_or_else(|| link_error("Your computer couldn’t finish the security check. Try setting up sensitive actions again.")),
             other => Err(refused(other)),
         }
     }
@@ -465,7 +533,7 @@ impl PhoneLink {
     ) -> Result<Arc<PhoneVoiceUpload>, MobileError> {
         let id = parse_id(&request_id)?;
         let link = self.state.lock().await.link.clone().ok_or_else(offline)?;
-        let upload = link.begin_voice_upload(id).await.map_err(link_error)?;
+        let upload = link.begin_voice_upload(id).await.map_err(transport_error)?;
         Ok(Arc::new(PhoneVoiceUpload {
             request_id,
             upload: Mutex::new(Some(upload)),
@@ -481,7 +549,11 @@ impl PhoneLink {
     ) -> Result<VoiceTurnResult, MobileError> {
         let first = match upload.upload.lock().await.take() {
             Some(inner) => inner.finish().await.ok(),
-            None => return Err(link_error("voice upload already finished")),
+            None => {
+                return Err(link_error(
+                    "This voice request has already ended. Tap to start again.",
+                ));
+            }
         };
         self.receive_voice_turn(upload.request_id.clone(), pcm16, listener, first)
             .await
@@ -516,7 +588,7 @@ impl PhoneLink {
         let id = parse_id(&request_id)?;
         if pcm16.is_empty() || !pcm16.len().is_multiple_of(2) {
             return Err(MobileError::Invalid {
-                detail: "voice requests are whole PCM16 samples".into(),
+                detail: "Couldn't use that recording. Tap to try speaking again.".into(),
             });
         }
         let mut reply = ReplyState::default();
@@ -571,7 +643,7 @@ impl PhoneLink {
                         return Err(offline());
                     }
                 }
-                Ok(Some(other)) => return Err(refused(other)),
+                Ok(Some(other)) => return Err(voice_refused(other)),
                 // The stream ended without a final frame, or broke.
                 Ok(None)
                 | Err(notdot_link::LinkError::Connection(_))
@@ -605,10 +677,10 @@ impl PhoneVoiceUpload {
         let mut upload = self.upload.lock().await;
         upload
             .as_mut()
-            .ok_or_else(|| link_error("voice upload already finished"))?
+            .ok_or_else(|| link_error("This voice request has already ended. Tap to start again."))?
             .send_pcm(&pcm)
             .await
-            .map_err(link_error)
+            .map_err(transport_error)
     }
 }
 
@@ -675,21 +747,18 @@ impl PhoneLink {
     /// desktop, or a stale profile) ends this pairing: the core forgets it
     /// and says so, so native code can wipe its stored keys.
     async fn failed(&self, error: notdot_link::LinkError) -> MobileError {
-        let refusal = match error {
-            notdot_link::LinkError::Refused(refusal) => refusal,
+        match error {
+            notdot_link::LinkError::Refused(_) => {}
             notdot_link::LinkError::Connection(_) | notdot_link::LinkError::Io(_) => {
                 return MobileError::Offline {
-                    detail: "Lost the connection to the computer. Nothing was lost; try again."
-                        .into(),
+                    detail: "The connection to your computer dropped.".into(),
                 };
             }
-            other => return link_error(other),
+            other => return transport_error(other),
         };
         self.unpair().await;
         MobileError::Unpaired {
-            detail: format!(
-                "The computer no longer accepts this phone ({refusal}). Link it again to continue."
-            ),
+            detail: "Your computer no longer accepts this phone. Link it again to continue.".into(),
         }
     }
 
@@ -750,7 +819,9 @@ impl PhoneLink {
             .await?
         {
             ServerFrame::Done { result, .. } => notdot_link::stepup::challenge_nonce(&result)
-                .ok_or_else(|| link_error("the computer sent a malformed challenge"))?,
+                .ok_or_else(|| {
+                    link_error("Your computer couldn’t start the security check. Try again.")
+                })?,
             other => return Err(refused(other)),
         };
         let request = sign_request(notdot_link::stepup::message(
@@ -759,7 +830,7 @@ impl PhoneLink {
         // The owner may take a while to authenticate; keep the runtime free.
         let signed = tokio::task::spawn_blocking(move || signer.sign(request))
             .await
-            .map_err(|_| link_error("step-up signing stopped"))??;
+            .map_err(|_| link_error("The confirmation was interrupted. Try again."))??;
         Ok(StepUpProof {
             nonce,
             signature: signed.signature,
@@ -882,13 +953,13 @@ pub fn new_request_id() -> String {
 fn parse_id(text: &str) -> Result<RequestId, MobileError> {
     if text.len() != 32 {
         return Err(MobileError::Invalid {
-            detail: "request id must be 32 hex digits".into(),
+            detail: "This request couldn't be read. Start again from the app.".into(),
         });
     }
     u128::from_str_radix(text, 16)
         .map(RequestId)
         .map_err(|_| MobileError::Invalid {
-            detail: "request id must be 32 hex digits".into(),
+            detail: "This request couldn't be read. Start again from the app.".into(),
         })
 }
 
@@ -906,27 +977,40 @@ fn refused(frame: ServerFrame) -> MobileError {
                 denied("Your computer didn't accept this phone's confirmation. Nothing changed.")
             }
             OpError::StepUpExpired => MobileError::Expired {
-                detail: "The confirmation took too long. Nothing changed; start again.".into(),
+                detail: "The confirmation took too long. Nothing changed. Try again.".into(),
             },
             OpError::StepUpNotEnrolled => MobileError::Unavailable {
                 detail: "Set up sensitive actions on this phone first.".into(),
             },
-            OpError::AttestationRejected { reason } => MobileError::Denied {
-                detail: format!("Your computer couldn't verify this phone: {reason}."),
+            OpError::AttestationRejected { .. } => MobileError::Denied {
+                detail: "Your computer couldn't verify this phone. Update notdot on both devices and try setting up sensitive actions again.".into(),
             },
             OpError::Busy => link_error("Your computer is busy. Try again in a moment."),
             OpError::Interrupted => link_error(
                 "The request was interrupted. It may have gone through, so check on your computer before trying again.",
             ),
-            OpError::NotAvailable { reason } => MobileError::Unavailable {
-                detail: format!("Your computer can't do that: {reason}."),
+            OpError::NotAvailable { .. } => MobileError::Unavailable {
+                detail: "Your computer couldn’t complete this action. Open notdot on your computer and try again.".into(),
             },
-            other => link_error(format!("Your computer refused: {other:?}")),
+            OpError::UnsupportedVersion { .. } => link_error("Update notdot on both devices and try again."),
+            _ => link_error("Your computer couldn’t complete this request. Try again."),
         },
         ServerFrame::Cancelled { .. } => MobileError::Cancelled {
-            detail: "Cancelled; nothing changed.".into(),
+            detail: "Cancelled. Nothing changed.".into(),
         },
-        other => link_error(format!("Unexpected reply: {other:?}")),
+        _ => link_error("Your computer sent a reply this app couldn’t use. Update notdot on both devices and try again."),
+    }
+}
+
+fn voice_refused(frame: ServerFrame) -> MobileError {
+    match frame {
+        ServerFrame::Failed { error: OpError::NotAvailable { .. }, .. } => MobileError::Unavailable {
+            detail: "Couldn't finish your voice request. Check Voice settings in notdot on your computer, then try again.".into(),
+        },
+        ServerFrame::Failed { error: OpError::Forbidden, .. } => MobileError::Denied {
+            detail: "Voice isn't available to this phone right now. Check that the microphone is on and the right person is selected in notdot on your computer.".into(),
+        },
+        other => refused(other),
     }
 }
 
@@ -941,6 +1025,32 @@ fn route(link: &Link) -> LinkRoute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_errors_explain_what_to_do_without_showing_raw_details() {
+        let raw = "provider diagnostic /internal/path code=42";
+        let id = RequestId(0);
+        for error in [
+            OpError::NotAvailable { reason: raw.into() },
+            OpError::AttestationRejected { reason: raw.into() },
+            OpError::BadRequest { reason: raw.into() },
+        ] {
+            let shown = refused(ServerFrame::Failed { id, error }).to_string();
+            assert!(!shown.contains(raw));
+            assert!(shown.to_lowercase().contains("try again") || shown.contains("try setting up"));
+        }
+        let voice = voice_refused(ServerFrame::Failed {
+            id,
+            error: OpError::NotAvailable { reason: raw.into() },
+        });
+        assert!(voice.to_string().contains("Check Voice settings"));
+        assert!(!voice.to_string().contains(raw));
+        assert!(pairing_rejected(raw).contains("show a new QR code"));
+        assert!(pairing_rejected("that pairing code was already used").contains("already used"));
+        assert!(
+            pairing_rejected("that pairing code has expired or does not exist").contains("expired")
+        );
+    }
     use notdot_link::{
         pairing::{DeviceProfile, OFFER_TTL_MS, ProfileRef},
         service::system_clock,
@@ -1004,6 +1114,122 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), future)
             .await
             .expect("timed out")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_private_relay_code_is_given_after_approval_and_works_after_restart() {
+        use iroh_relay::server::{
+            Access, AccessControl, ClientRequest, RelayConfig, Server, ServerConfig,
+        };
+        use notdot_link::pairing::{RelayAccess, RelayToken};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        #[derive(Debug)]
+        struct RequireCode(RelayToken, AtomicBool);
+        impl AccessControl for RequireCode {
+            async fn on_connect(&self, request: &ClientRequest) -> Access {
+                if request.auth_token().as_deref() == Some(self.0.as_str()) {
+                    Access::Allow
+                } else {
+                    self.1.store(true, Ordering::Relaxed);
+                    Access::Deny { reason: None }
+                }
+            }
+        }
+        within(async {
+            let token = RelayToken::try_from("fb".repeat(32)).unwrap();
+            let filter = Arc::new(RequireCode(token.clone(), AtomicBool::new(false)));
+            let mut server_config = ServerConfig::default();
+            let mut relay = RelayConfig::new(([127, 0, 0, 1], 0));
+            relay.access = filter.clone();
+            server_config.relay = Some(relay);
+            let relay = Server::spawn(server_config).await.unwrap();
+            let url = format!("http://{}", relay.http_addr().unwrap());
+            let net = NetConfig {
+                relays: Some(
+                    notdot_link::transport::relay_map(&url, true)
+                        .unwrap()
+                        .with_auth_token(token.as_str()),
+                ),
+                direct: true,
+                insecure_test_relay: false,
+                relay_roots: Vec::new(),
+            };
+            let desktop = Desktop::bind_with(
+                None,
+                &net,
+                system_clock(),
+                notdot_link::transport::DesktopOptions {
+                    relay_access: Some(RelayAccess {
+                        url: url.clone(),
+                        token: token.clone(),
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+            desktop.set_profile_epoch("owner", 1);
+            let identity = new_identity();
+            let phone = PhoneLink::restore(identity.clone(), None).unwrap();
+            let qr = desktop
+                .create_offer(
+                    ProfileRef {
+                        id: "owner".into(),
+                        epoch: 1,
+                    },
+                    DeviceProfile::Owner,
+                    OFFER_TTL_MS,
+                )
+                .unwrap();
+            assert_eq!(qr.relay.as_deref(), Some(url.as_str()));
+            let invitation = serde_json::to_string(&qr).unwrap();
+            assert!(!invitation.contains(token.as_str()));
+            phone
+                .pair(qr.encode(), "Synthetic phone".into())
+                .await
+                .unwrap();
+            assert!(phone.paired_record().await.is_none());
+            desktop.approve(&desktop.pending()[0]).unwrap();
+            assert!(matches!(
+                phone.await_approval().await.unwrap(),
+                PairResult::Approved { .. }
+            ));
+            assert_eq!(phone.connect(true).await.unwrap(), LinkRoute::Relay);
+            let record = phone.paired_record().await.unwrap();
+            assert_eq!(
+                PairedDesktop::decode(&record).unwrap().relay_token,
+                Some(token)
+            );
+            phone.disconnect().await;
+            drop(phone);
+
+            let restored = PhoneLink::restore(identity, Some(record)).unwrap();
+            assert_eq!(restored.connect(true).await.unwrap(), LinkRoute::Relay);
+            restored
+                .add_note(new_request_id(), "Via the private relay".into())
+                .await
+                .unwrap();
+            restored.disconnect().await;
+
+            let no_code = NetConfig {
+                relays: Some(notdot_link::transport::relay_map(&url, true).unwrap()),
+                direct: false,
+                insecure_test_relay: false,
+                relay_roots: Vec::new(),
+            };
+            let unauthorised = Phone::bind(None, &no_code).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_secs(3), unauthorised.online())
+                    .await
+                    .is_err()
+            );
+            assert!(filter.1.load(Ordering::Relaxed));
+            unauthorised.close().await;
+            desktop.close().await;
+            relay.shutdown().await.unwrap();
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1530,6 +1756,7 @@ mod tests {
                 epochs: Some(Arc::new(|p: &str| {
                     matches!(p, "owner" | "member").then_some(1)
                 })),
+                ..Default::default()
             },
         )
         .await

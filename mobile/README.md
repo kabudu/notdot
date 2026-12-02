@@ -10,6 +10,10 @@ code. After setup, manage the connection under **Settings → Linked computer**.
 Settings also explains hands-free wake, links to app permissions, and offers
 reduced orb motion. Change the reply voice on your linked computer.
 
+For access away from home, [run a relay on your own server](../deploy/relay/SELF-HOST.md).
+Set it up once on the desktop. Pair on the same Wi-Fi to give your phone
+access to the relay.
+
 Tap to talk sends one request. On the home screen, Start conversation listens
 again for up to six seconds once each reply has finished playing. Say “That’s
 all”, use Stop, or leave the screen to end the session. This is a foreground
@@ -147,7 +151,7 @@ App microphone capture could not be exercised on this Mac. With Xcode 27, the iO
   - **iOS: what is and is not attested.** Apple offers no attestation for an arbitrary Secure Enclave key. The step-up key is a Secure Enclave key (biometryCurrentSet). App Attest attests a different key, held by `DCAppAttestService`, as belonging to a genuine instance of this app on Apple hardware. The app binds the step-up public key into the App Attest client data, and every action carries both the step-up signature and an App Attest assertion (counter must rise). So the desktop knows the genuine app vouched for the step-up key; that the key is in the Secure Enclave behind biometrics is the app's behaviour, not an Apple attestation. The desktop records this as "app attested".
   - **iOS blocker (owner action and payment):** App Attest needs the `com.apple.developer.devicecheck.appattest-environment` entitlement on an App ID registered by an Apple Developer Program team, which is not authorised. Until then every iPhone build reports App Attest unavailable and sensitive actions stay off. After enrolment: add the entitlement, put the team ID and bundle ID in the desktop policy, and record the `apple_validation_category_01` value a TestFlight build reports (Apple documents only `1` in its sample) before accepting it. Apple's receipt (fraud metric) is stored but not checked: that needs server-to-server access to Apple.
   - **Not proven on hardware:** key creation in StrongBox, TEE or Secure Enclave; the biometric prompt; a genuine attestation accepted by a desktop; App Attest attestation and assertions on an iPhone; invalidation after a new enrolment. The verifiers are tested on genuine platform data from Apple and Google, but not on evidence from the owner's own phones.
-- **Relay deployment:** a recommendation only (see `deploy/relay/README.md`); needs owner approval.
+- **Personal relay:** [the self-hosting package](../deploy/relay/SELF-HOST.md) is available on this branch. Physical mobile-data handoff remains a device check.
 
 ## iOS: two lifetimes, kept separate
 

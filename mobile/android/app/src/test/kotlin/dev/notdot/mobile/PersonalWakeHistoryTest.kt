@@ -66,11 +66,10 @@ class PersonalWakeHistoryTest {
 
     /** A failed model load is reported as a setup problem, not "record again". */
     @Test fun takeProblemsNameTheDetectorAndKeepNothing() {
-        val phonetic = takeProblem(LabDetector.PHONETIC, "The phonetic wake model is not the expected one")
-        assertTrue(phonetic.contains("could not run") && phonetic.contains("not the expected one") && phonetic.contains("Nothing was kept"))
+        val phonetic = takeProblem(LabDetector.PHONETIC)
+        assertTrue(phonetic.contains("wake model") && phonetic.contains("recording was discarded"))
         assertFalse(phonetic.contains("Try again"))
-        assertTrue(takeProblem(LabDetector.PHONETIC, null).contains("unknown error"))
-        assertTrue(takeProblem(LabDetector.MFCC, "x".repeat(500)).length < 260)
+        assertTrue(takeProblem(LabDetector.MFCC).contains("Restart the app"))
         // The attempt still ends, so Record is offered again.
         val a = Attempts()
         val id = a.begin()

@@ -50,7 +50,7 @@ final class LinkModel: ObservableObject {
                 message = "Linked"
                 route = try await link.connect(relayOnly: false)
             case .denied:
-                message = "The computer said no."
+                message = "Pairing was declined on your computer. Scan a new QR code to try again."
             case .rejected(let reason):
                 message = reason
             }
@@ -63,7 +63,8 @@ final class LinkModel: ObservableObject {
     /// everything stored for the link, so the next pairing starts afresh.
     private func report(_ error: Error) {
         guard case MobileError.Unpaired(let detail) = error else {
-            message = "\(error)"
+            message = error is MobileError ? plainDetail(error) :
+                "Couldn't save the link on this phone. Unlock your phone and try pairing again."
             return
         }
         forget(detail)

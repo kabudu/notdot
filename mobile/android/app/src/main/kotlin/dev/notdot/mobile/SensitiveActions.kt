@@ -90,7 +90,7 @@ sealed class SensitiveOutcome(val text: String, val problem: Boolean = true) {
     class Offline(text: String) : SensitiveOutcome("$text Try again when your computer is reachable; it won't be done twice.")
     class Revoked(text: String) : SensitiveOutcome(text)
     class Unavailable(text: String) : SensitiveOutcome(text)
-    class Failed(text: String) : SensitiveOutcome("Something went wrong: $text")
+    class Failed(text: String) : SensitiveOutcome(text)
 
     companion object {
         fun from(e: Exception): SensitiveOutcome = when (e) {
@@ -100,8 +100,8 @@ sealed class SensitiveOutcome(val text: String, val problem: Boolean = true) {
             is MobileException.Offline -> Offline(e.detail)
             is MobileException.Unpaired -> Revoked(e.detail)
             is MobileException.Unavailable -> Unavailable(e.detail)
-            is MobileException -> Failed(e.message ?: "error")
-            else -> Failed(e.message ?: e.javaClass.simpleName)
+            is MobileException -> Failed(e.plain())
+            else -> Failed("Couldn't complete the action. Try again from this screen.")
         }
     }
 }

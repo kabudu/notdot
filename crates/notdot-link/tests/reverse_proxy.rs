@@ -32,12 +32,39 @@ fn root() -> Vec<u8> {
 }
 
 fn net(url: &str, direct: bool) -> NetConfig {
+    let map = relay_map(url, false).unwrap();
+    let map = match std::env::var("NOTDOT_RELAY_TEST_TOKEN") {
+        Ok(token) => map.with_auth_token(token),
+        Err(_) => map,
+    };
     NetConfig {
-        relays: Some(relay_map(url, false).unwrap()),
+        relays: Some(map),
         direct,
         insecure_test_relay: false,
         relay_roots: vec![root()],
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs an HTTPS relay with private access configured"]
+async fn private_relay_refuses_clients_without_its_access_code() {
+    let url = env("NOTDOT_RELAY_URL");
+    assert!(std::env::var_os("NOTDOT_RELAY_TEST_TOKEN").is_some());
+    let (desktop, phone) = paired_over_relay(&url).await;
+    let link = phone.connect(relay_only(&desktop.addr())).await.unwrap();
+    assert_eq!(link.route(), Route::Relay);
+
+    let mut no_code = net(&url, false);
+    no_code.relays = Some(relay_map(&url, false).unwrap());
+    let guest = Phone::bind(None, &no_code).await.unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(4), guest.online())
+            .await
+            .is_err()
+    );
+    guest.close().await;
+    phone.close().await;
+    desktop.close().await;
 }
 
 async fn paired_over_relay(url: &str) -> (Desktop, Phone) {

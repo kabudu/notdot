@@ -133,18 +133,54 @@ impl QrPayload {
     }
 }
 
-/// What a phone keeps about the desktop it is paired with, so it can
-/// reconnect after a restart without the QR. It holds no pairing secret
-/// (the offer and its secret are single-use and spent): only the desktop's
-/// public key, which is what the phone authenticates, and reachability
-/// hints. Store it with the phone's identity key; on its own it grants
-/// nothing.
+/// A shared access code for a personal relay. It never goes into a pairing QR code.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct RelayToken(String);
+
+impl TryFrom<String> for RelayToken {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            Ok(Self(value))
+        } else {
+            Err("Copy the complete relay setup code from your server and try again.")
+        }
+    }
+}
+
+impl RelayToken {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RelayToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted relay access code]")
+    }
+}
+
+/// Relay address and access code delivered together by the approved desktop.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RelayAccess {
+    pub url: String,
+    pub token: RelayToken,
+}
+
+/// The authenticated desktop and reachability hints a phone keeps to
+/// reconnect after restart. Store it with the phone's identity key. A
+/// private relay code admits this phone to the relay, never to the desktop.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PairedDesktop {
     pub desktop: DeviceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_token: Option<RelayToken>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub direct: Vec<std::net::SocketAddr>,
 }
@@ -154,6 +190,7 @@ impl PairedDesktop {
         Self {
             desktop: qr.desktop,
             relay: qr.relay.clone(),
+            relay_token: None,
             direct: qr.direct.clone(),
         }
     }

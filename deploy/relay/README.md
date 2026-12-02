@@ -1,5 +1,8 @@
 # notdot relay behind a reverse proxy (proof of concept)
 
+For a personal internet relay, use the [self-hosting guide](SELF-HOST.md).
+The rest of this page covers the local reverse-proxy test setup.
+
 Status: **local proof of concept only. Nothing here is deployed.**
 
 These files run the official `iroh-relay` (v1.4.1 container) on a private container network, behind an nginx reverse proxy that terminates TLS and forwards the relay's HTTP Upgrade connection. This is the shape proposed for a host where another proxy already owns ports 80/443: the relay gets its own hostname on the existing proxy and opens no new public ports.

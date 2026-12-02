@@ -166,9 +166,12 @@ pub struct DesktopOptions {
     /// The desktop's people and their epochs; [`Desktop::set_profile_epoch`]
     /// otherwise.
     pub epochs: Option<EpochSource>,
+    /// Relay credentials are sent only after an owner approves the phone.
+    pub relay_access: Option<crate::pairing::RelayAccess>,
 }
 
 struct DesktopState {
+    relay_access: Option<crate::pairing::RelayAccess>,
     desk: Mutex<PairingDesk>,
     registry: Mutex<DeviceRegistry>,
     registry_file: Option<crate::store::JsonFile>,
@@ -325,6 +328,7 @@ impl Desktop {
             }
         }
         let state = Arc::new(DesktopState {
+            relay_access: options.relay_access,
             desk: Mutex::new(PairingDesk::new(id)),
             registry: Mutex::new(registry),
             registry_file,
@@ -401,7 +405,12 @@ impl Desktop {
             ttl_ms,
         )?;
         let addr = self.endpoint.addr();
-        qr.relay = addr.relay_urls().next().map(ToString::to_string);
+        qr.relay = self
+            .state
+            .relay_access
+            .as_ref()
+            .map(|access| access.url.clone())
+            .or_else(|| addr.relay_urls().next().map(ToString::to_string));
         qr.direct = addr.ip_addrs().copied().take(8).collect();
         Ok(qr)
     }
@@ -594,6 +603,7 @@ async fn serve_pairing(connection: Connection, peer: DeviceId, state: Arc<Deskto
                     return Ok(PairFrame::Approved {
                         profile: record.profile.id,
                         scopes: record.scopes.into_iter().collect(),
+                        relay_access: state.relay_access.clone(),
                     });
                 }
                 Some(OfferState::AwaitingApproval(_)) => {}
