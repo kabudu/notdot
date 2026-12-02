@@ -54,6 +54,14 @@ Open the single Intelligence card to choose a model, then its **thinking level**
 
 The choices come from your installed Codex tool and account. notdot checks them again before saving and sending a request. If a choice disappears, it asks you to choose another instead of switching silently. The same choice is used for replies and background memory checks.
 
+## Web search
+
+notdot can look things up with Codex web search. By default it uses your Codex search setting, which normally searches an index of published pages and cannot open a particular site's current page.
+
+Turn on **Live web search** to let your own companion read current web pages for an answer, for example **“Open example.com and tell me its main heading.”** It is off by default. It is search only: notdot cannot open a browser, sign in, fill in forms, act on websites or control your computer. Web pages are treated as untrusted, and nothing on a page can tell notdot to use a tool or change anything. It is not used while other people are set up or trusted voices are on; their conversations keep web search off. Voice requests cannot change this setting.
+
+**Browser Use** and **Computer Use** in the same section are on by default, and turning one off is remembered. A line under each says whether it is ready, needs setup or isn't available on this computer. They work through notdot's own tools, not the ChatGPT desktop app's: Browser Use opens sites in notdot's private browser, which has none of your sign-ins; Computer Use reads and presses controls in apps on macOS, Windows and Linux. On macOS, choose **Set up Computer Use…** to open the system permission flow. notdot asks before each new site or app and before sensitive actions or typing; **Don't allow** is the default, and no answer within 60 seconds means no. They are only for your own companion, never while other people are set up or trusted voices are on. See the [guide](guide.md#browser-and-computer-tools) for details.
+
 ## Other Codex chats
 
 Ask something like **“Find my Codex chat about the website and remind me what we decided.”** notdot can find saved local chats by title and read relevant messages. If several match, it can ask which one you mean.
@@ -102,7 +110,7 @@ With wake listening off, click the orb once. A short chime tells you the microph
 
 Say **“That’s all”** while it is listening, or press **Escape**, to end the exchange. It also stops on silence, mute, opening Settings or About, hiding the window, loss of voice-service access or an error. Ending an exchange returns to the usual wake or click mode.
 
-**Interrupt while notdot speaks** is off by default. Turn it on to change a reply while it is playing. Say “Stop”, “Actually…” or a new request; no wake phrase is needed. The orb glows and pauses the reply when it detects speech. A clear stop ends it, a new request replaces it, and empty, unclear or refused speech lets it carry on. Escape always cancels. If listening cannot start, notdot stops trying; toggle the setting off and on to retry.
+**Interrupt while notdot speaks** is off by default. Turn it on to change a reply while it is playing. Say “Stop”, “Actually…” or a new request; no wake phrase is needed. The orb glows and pauses the reply when it detects speech. A clear stop ends it, a new request replaces it, and empty, unclear or refused speech lets it carry on. Escape always cancels. If listening cannot start, notdot stops trying; toggle the setting off and on to retry. Listening covers the whole reply, including the short pauses between sentences, and the next sentence waits while notdot is listening to you.
 
 The setting stays unavailable if the microphone cannot provide echo cancellation. Speech detected during a reply goes to your selected recognition service, with its usual usage charges; idle audio stays local. A reply or background sound can still be mistaken for speech, so use mute whenever you want listening to stop.
 
@@ -201,7 +209,7 @@ Choose which suggested check-ins may be spoken. Quiet hours, the daily limit and
 
 ## Startup and updates
 
-Choose **notdot → Check for Updates…** from the app menu, or open **Startup & updates** here. The same command is in the tray menu. On macOS, the notdot menu sits beside the Apple menu. Checks show their result in Settings; installing always needs your approval.
+Choose **notdot → Check for Updates…** from the app menu, or open **Startup & updates** here. The same command is in the tray menu. On macOS, the notdot menu sits beside the Apple menu. The menu command checks straight away in a small update panel, without opening Settings; press Escape or **Close** to dismiss it. Installing always needs your approval.
 
 **Start when I sign in** opens notdot after you sign in. You can choose to wait until Codex / ChatGPT opens. notdot’s conversation service runs separately, so the desktop window does not have to stay in front. Opening the desktop app in the background is available on macOS.
 
@@ -217,10 +225,13 @@ Voice recordings go to the selected recognition service, and spoken replies are 
 
 If fallback wake recognition fails on a phrase, the primary detector keeps listening and the fallback can retry on the next phrase. Settings shows a short warning while that fallback failure remains unresolved. Initial model-loading or microphone errors still need attention; notdot does not silently grant microphone permission.
 
+For a browser or desktop approval prompt, choose **Answer by voice** to hear the question and record a short reply. After the prompt finishes, say “Allow this action” or “Do not allow”. Your speech recognition service receives the short recording. You can also answer with the buttons or press Escape to decline.
+
+On macOS, a desktop screenshot needs Screen Recording permission and separate approval for each image shared with Codex. Leave one window of the approved app visible before asking for a screenshot.
 
 ## Phones (experimental mobile builds)
 
-In a desktop build made with `--features phones`, choose **App → Phones**. Connections are off until you turn them on. Choose whose phone you are linking, create a pairing code, enter it on the phone, then refresh and compare the six-digit codes before approving. Each phone uses only its assigned person's notes and memories. Removing the phone closes its connection immediately. Phone controls take effect immediately, separately from the main Save button.
+In a desktop build made with `--features phones`, choose **App → Phones**. Connections are off until you turn them on. Choose whose phone you are linking, show a pairing QR code, scan it on the phone and compare the six-digit codes before approving. Each phone uses only its assigned person's notes and memories. Removing the phone closes its connection immediately. Phone controls take effect immediately, separately from the main Save button.
 
 **App verification settings** accepts one Android app ID and its signing fingerprint, and one iPhone app ID and team. An empty list allows no sensitive actions. These prototype controls are for testing known builds; they do not fetch or trust an app's identity automatically. The desktop checks the phone's attestation itself. An owner's verified phone can be allowed sensitive actions for 15 minutes, with a separate confirmation and biometric approval on the phone for every erase. Members cannot receive this permission. Erasing assistant memories leaves notes and chat history in place.
 

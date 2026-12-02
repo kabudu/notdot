@@ -1,11 +1,6 @@
-Interrupt replies naturally, keep voice notes and lists, and protect your memories with encrypted backups.
+Ask your own notdot companion to look up current information, work in a separate browser or use approved Mac apps.
 
-- **Saved keys after unlocking.** A voice key that loads once the system keyring is unlocked now makes voice ready, without asking again.
-
-- **Smoother replies on Mac.** Speech uses direct playback to avoid repeated starts caused by the audio-metering connection.
-
-- **Natural interruption.** Say “Stop”, “Actually…” or a new request during replies, without repeating the wake phrase, with optional echo-cancelled listening.
-
-- **Voice notes and lists.** Dictate, read back, add to, tick off, rename, find, export and delete notes and lists by voice. “Add oat milk to that list” only uses the list you just used; anything unclear is asked about. Notes stay on this computer, separate for each person.
-- **Correct memories by speaking.** notdot reads back the exact saved detail it will replace and waits for “yes, replace that memory”. Quoted words can't change memory, and a replaced detail doesn't return later.
-- **Encrypted backup.** Save one person's memories and notes with a password, preview a restore before it happens, and keep keys, voices and permissions out of the file. An interrupted restore is undone at the next start.
+- **Live web search.** Turn on current web results in Settings for your own companion.
+- **Browser Use.** Open sites, switch tabs and interact in a separate browser on macOS, Windows and Linux, with approval for new sites and sensitive actions. An installed Chrome, Chromium, Edge or Brave is required.
+- **Computer Use (preview).** Read and press controls in approved apps on macOS, Windows and Linux. macOS requires Accessibility permission.
+- **Screenshots and spoken approvals.** Approve browser screenshots and Mac window captures individually, or answer a permission prompt by voice.

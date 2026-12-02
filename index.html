@@ -191,6 +191,7 @@
       <div id="deepgram-settings" hidden>
        <p class="hint">English speech recognition. Replies use your chosen voice service.</p>
        <label>Deepgram API key<input id="stt-key" type="password" autocomplete="off" placeholder="Leave blank to keep a saved key"/></label>
+       <button id="save-stt-key" type="button">Save Deepgram key</button>
        <button id="authorize-stt-key" type="button">Allow saved Deepgram key access</button>
        <p class="hint" id="stt-key-status" role="status"></p>
        <p class="hint">Your key stays in your computer’s secure key store. Deepgram usage is separate from the voice-usage bar.</p>
@@ -281,6 +282,19 @@
      </details>
      </div>
     </details>
+    <details class="settings-section" id="web-section" data-settings-category="codex" hidden>
+     <summary><span><strong>Browser &amp; computer</strong><small>Live web search, browser and computer tools</small></span></summary>
+     <div class="settings-body">
+     <label class="switch-row">
+      <span class="switch-copy">Live web search<span class="switch-description" id="live-web-description">Off by default. When on, your own companion can use Codex live web search to read current web pages for an answer. This is search only: it can't sign in, fill in forms or act on websites. Web pages are treated as untrusted and can't give notdot instructions. Not used while other people are set up or trusted voices are on.</span></span>
+      <input aria-describedby="live-web-description" id="live-web-search" role="switch" type="checkbox"/>
+      <span aria-hidden="true" class="switch-track"></span>
+     </label>
+     <label class="switch-row"><span class="switch-copy">Browser Use<span class="switch-description" id="browser-use-description">Lets your own companion open and use websites in notdot’s private browser, which has none of your sign-ins. On by default; never used for other people.</span><span class="switch-description" id="browser-use-status"></span></span><input aria-describedby="browser-use-description browser-use-status" id="browser-use" role="switch" type="checkbox"/><span aria-hidden="true" class="switch-track"></span></label>
+     <label class="switch-row"><span class="switch-copy">Computer Use<span class="switch-description" id="computer-use-description">Lets your own companion read and press controls in apps you allow on this computer. On by default; never used for other people.</span><span class="switch-description" id="computer-use-status"></span></span><input aria-describedby="computer-use-description computer-use-status" id="computer-use" role="switch" type="checkbox"/><span aria-hidden="true" class="switch-track"></span></label>
+     <button hidden="" id="computer-use-setup" type="button">Set up Computer Use…</button>
+     </div>
+    </details>
     <details class="settings-section" id="wake-section" data-settings-category="voice" hidden>
      <summary>
       <span>
@@ -336,7 +350,7 @@
        <span class="switch-copy">
         Interrupt while notdot speaks
         <span class="switch-description" id="interrupt-description">
-         Say “Stop”, “Actually…” or a new request while notdot speaks. No wake phrase needed. Uses this computer’s echo cancellation and your speech recognition service.
+         Off by default. When on, say “Stop”, “Actually…” or a new request while notdot speaks; no wake phrase needed. The microphone stays on during every reply, with echo cancellation. A detector on this computer listens for speech, and only what you say after it pauses the reply goes to your speech recognition service.
         </span>
        </span>
        <input aria-describedby="interrupt-description interrupt-status" id="interrupt-enabled" role="switch" type="checkbox"/>
@@ -793,6 +807,29 @@
    <progress id="update-bar" max="100">
    </progress>
   </aside>
+  <dialog aria-describedby="host-confirm-message host-confirm-timeout" aria-labelledby="host-confirm-title" id="host-confirm" role="alertdialog">
+   <h1 id="host-confirm-title">
+    Allow this?
+   </h1>
+   <p id="host-confirm-message">
+   </p>
+   <p class="hint" id="host-confirm-timeout">
+   </p>
+   <p class="hint" id="host-confirm-voice-help">Answering by voice sends a short recording to your speech recognition service.</p>
+   <p class="hint" id="host-confirm-voice-status" role="status">
+   </p>
+   <div class="actions">
+    <button aria-describedby="host-confirm-voice-help" id="host-confirm-voice" type="button">
+     Answer by voice
+    </button>
+    <button id="host-confirm-deny" type="button">
+     Don’t allow
+    </button>
+    <button id="host-confirm-allow" type="button">
+     Allow
+    </button>
+   </div>
+  </dialog>
   <dialog aria-labelledby="about-title" id="about">
    <img alt="notdot logomark" height="96" src="logomark.svg" width="96"/>
    <h1 id="about-title">
@@ -816,5 +853,32 @@
  <h2 id="phones-confirm-title">Confirm phone access</h2><p id="phones-confirm-text"></p>
  <div class="tool-actions"><button type="button" id="phones-confirm-cancel" autofocus>Cancel</button><button type="button" id="phones-confirm-allow">Confirm change</button></div>
 </dialog>
-</body>
+  <dialog aria-describedby="update-panel-status" aria-labelledby="update-panel-title" id="update-panel">
+   <h1 id="update-panel-title">
+    Software update
+   </h1>
+   <p aria-atomic="true" aria-live="polite" id="update-panel-status" role="status">
+   </p>
+   <div hidden="" id="update-panel-progress">
+    <progress aria-label="Download progress" id="update-panel-bar" max="100">
+    </progress>
+    <span aria-hidden="true" id="update-panel-percent">
+    </span>
+   </div>
+   <div class="actions update-panel-actions">
+    <button hidden="" id="update-panel-retry" type="button">
+     Try again
+    </button>
+    <button hidden="" id="update-panel-later" type="button">
+     Later
+    </button>
+    <button class="primary-action" hidden="" id="update-panel-install" type="button">
+     Install and restart
+    </button>
+    <button autofocus="" id="update-panel-close" type="button">
+     Close
+    </button>
+   </div>
+  </dialog>
+ </body>
 </html>

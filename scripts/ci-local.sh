@@ -14,8 +14,8 @@ cargo fmt --all --check
 # Exercise inference deadlines against the shipping C++ build, rather than
 # whisper-rs-sys's RelWithDebInfo/WHISPER_DEBUG diagnostic build. Keep unrelated
 # test work from competing with it; retain every fixture and deadline.
-cargo test -p notdot-core -p notdot-voice -p notdot-wake-runtime -p notdot-speakers -p notdot-orb -p notdot --release --locked -- --test-threads=1
-cargo clippy -p notdot-core -p notdot-voice -p notdot-wake-runtime -p notdot-speakers -p notdot --all-targets --locked -- -D warnings
+cargo test -p notdot-core -p notdot-host -p notdot-voice -p notdot-wake-runtime -p notdot-speakers -p notdot-orb -p notdot --release --locked -- --test-threads=1
+cargo clippy -p notdot-core -p notdot-host -p notdot-voice -p notdot-wake-runtime -p notdot-speakers -p notdot --all-targets --locked -- -D warnings
 cargo clippy -p notdot-orb --target wasm32-unknown-unknown --locked -- -D warnings
 cargo clippy -p notdot-orb --target wasm32-unknown-unknown --features debug-ui --locked -- -D warnings
 cargo test -p notdot-orb --no-default-features --locked
@@ -34,6 +34,8 @@ rustc --edition 2024 --test crates/notdot-orb/src/interaction.rs -o .local/gestu
 rustc --edition 2024 --test crates/notdot-orb/src/visual_state.rs -o .local/visual-tests
 .local/visual-tests
 rustc --edition 2024 --test crates/notdot-orb/src/speech_queue.rs -o .local/speech-queue-tests
+rustc --edition 2024 --test crates/notdot-orb/src/speech_pipeline.rs -o .local/speech-pipeline-tests
+.local/speech-pipeline-tests
 .local/speech-queue-tests
 "$NOTDOT_TEST_PYTHON" -m unittest discover -s scripts -p 'test_*.py'
 git diff --check

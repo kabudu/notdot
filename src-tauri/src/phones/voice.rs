@@ -266,7 +266,7 @@ impl DesktopVoice for AppVoice {
         reply_progress(&s.speech, s.active_turn.as_deref(), turn)
     }
     async fn synthesize(&self, text: String) -> Result<(String, Vec<u8>), String> {
-        crate::synthesize(&self.state, &text)
+        crate::synthesize(&self.state, &text, None)
             .await
             .map(|clip| (clip.mime, clip.bytes))
     }

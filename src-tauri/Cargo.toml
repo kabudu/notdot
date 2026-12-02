@@ -10,6 +10,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 notdot-link = { path = "../crates/notdot-link", optional = true }
 notdot-core = { path = "../crates/notdot-core" }
+notdot-host = { path = "../crates/notdot-host" }
 notdot-speakers = { path = "../crates/notdot-speakers" }
 notdot-voice = { path = "../crates/notdot-voice" }
 notdot-wake-runtime = { path = "../crates/notdot-wake-runtime" }
