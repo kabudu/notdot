@@ -3,6 +3,7 @@ package dev.notdot.mobile
 import android.opengl.EGL14
 import android.opengl.GLES20
 import android.content.Intent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -150,28 +151,63 @@ class DeviceTest {
             NotdotState.link = link
             NotdotState.linked = true
             NotdotState.silent = true
-            val activity = instrumentation.startActivitySync(
-                Intent(instrumentation.targetContext, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            fun launchHome() = instrumentation.startActivitySync(
+                Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
+            var activity = launchHome()
             try {
-                var visibleLabels = emptyList<String>()
-                fun labels(node: android.view.accessibility.AccessibilityNodeInfo): List<String> = buildList {
-                    node.text?.toString()?.let(::add)
-                    for (index in 0 until node.childCount) node.getChild(index)?.let { addAll(labels(it)) }
+                fun nodes(node: AccessibilityNodeInfo): Sequence<AccessibilityNodeInfo> = sequence {
+                    yield(node)
+                    for (index in 0 until node.childCount) node.getChild(index)?.let { yieldAll(nodes(it)) }
                 }
                 val automation = instrumentation.uiAutomation
-                val found = withTimeoutOrNull(15_000) {
-                    while (true) {
-                        val root = automation.rootInActiveWindow
-                        visibleLabels = if (root?.packageName == instrumentation.targetContext.packageName) labels(root) else emptyList()
-                        if (visibleLabels.any { task.detail in it } && visibleLabels.any { "Start conversation" in it }) break
-                        delay(200)
+                suspend fun findLabel(label: String): AccessibilityNodeInfo {
+                    var found: AccessibilityNodeInfo? = null
+                    var visible = emptyList<String>()
+                    withTimeoutOrNull(10_000) {
+                        while (found == null) {
+                            val root = automation.rootInActiveWindow
+                            if (root?.packageName == instrumentation.targetContext.packageName) {
+                                val items = nodes(root).toList()
+                                found = items.firstOrNull { it.text?.toString() == label }
+                                visible = items.mapNotNull { it.text?.toString() }
+                            }
+                            if (found == null) delay(150)
+                        }
                     }
+                    val markers = listOf("Talk", "Settings", "Tap to talk", "Linked computer", "Scan QR code", "Back to Talk")
+                    return checkNotNull(found) { "Could not find $label. Visible controls: ${markers.filter { it in visible }}" }
+                }
+                suspend fun click(label: String) {
+                    var node: AccessibilityNodeInfo? = findLabel(label)
+                    while (node != null && !node.isClickable) node = node.parent
+                    assertTrue("Could not activate $label", node?.performAction(AccessibilityNodeInfo.ACTION_CLICK) == true)
+                }
+                findLabel(task.detail)
+                findLabel("Start conversation")
+                click("Settings")
+                findLabel("Reduce orb motion")
+                click("Linked computer")
+                findLabel("Scan QR code")
+                click("Back to Settings")
+                click("Talk")
+                findLabel("Tap to talk")
+
+                instrumentation.runOnMainSync { activity.finish() }
+                val closed = withTimeoutOrNull(5_000) {
+                    while (!activity.isDestroyed) delay(50)
                     true
                 }
-                val markers = listOf(task.heading, task.detail, "Start conversation", "Tap to talk", "Linked computer")
-                assertTrue("Visible markers: ${markers.filter { marker -> visibleLabels.any { marker in it } }}", found == true)
+                assertTrue("The linked activity stayed open", closed == true)
+                instrumentation.runOnMainSync {
+                    NotdotState.link = PhoneLink()
+                    NotdotState.linked = false
+                }
+                activity = launchHome()
+                click("Link this phone")
+                findLabel("Scan QR code")
+                click("Back to Talk")
+                findLabel("Link this phone")
             } finally {
                 instrumentation.runOnMainSync { activity.finish() }
                 NotdotState.link = actualLink

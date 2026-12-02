@@ -8,35 +8,51 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -213,11 +229,15 @@ private fun Home(
     val paired by NotdotState.paired.collectAsState()
     val status by NotdotState.status.collectAsState()
     val orb by NotdotState.orb.collectAsState()
-    var linking by remember { mutableStateOf(scenario != null) }
+    var settings by rememberSaveable { mutableStateOf(scenario != null) }
+    var linking by rememberSaveable { mutableStateOf(scenario != null) }
     var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
-    val showTask = foreground && paired && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
-    LaunchedEffect(foreground, paired, linking, talking, effects.surface, conversation) {
-        if (!paired || linking) {
+    val context = LocalContext.current
+    val preferences = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
+    var reduceMotion by remember { mutableStateOf(preferences.getBoolean("reduce_motion", false)) }
+    val showTask = foreground && paired && !settings && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
+    LaunchedEffect(showTask, paired, settings, linking) {
+        if (!paired || settings || linking) {
             task = null
             return@LaunchedEffect
         }
@@ -227,83 +247,159 @@ private fun Home(
             delay(10_000)
         }
     }
-    Column(
-        Modifier.fillMaxSize().background(Color(0xFF050A14)).padding(24.dp)
-            .then(if (linking) Modifier.verticalScroll(rememberScrollState()) else Modifier),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        if (!linking) {
-            val update = task.takeIf { showTask }
-            Orb(orb.copy(task = update?.task ?: orb.task), Modifier.weight(1f).fillMaxWidth())
-            update?.let { statusUpdate ->
-                Card(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(statusUpdate.heading, style = MaterialTheme.typography.titleSmall)
-                        Text(statusUpdate.detail, style = MaterialTheme.typography.bodySmall, maxLines = 3)
-                        Text("Ask “How are my tasks doing?”", style = MaterialTheme.typography.labelMedium)
+    BackHandler(enabled = linking || settings) {
+        if (linking) linking = false else settings = false
+    }
+    Scaffold(
+        containerColor = Color(0xFF050A14),
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = !settings,
+                    onClick = { settings = false; linking = false },
+                    icon = { Icon(painterResource(R.drawable.ic_tab_talk), contentDescription = null) },
+                    label = { Text("Talk") },
+                )
+                NavigationBarItem(
+                    selected = settings,
+                    onClick = {
+                        if (!settings) TalkPath.hidden()
+                        settings = true
+                        linking = false
+                    },
+                    icon = { Icon(painterResource(R.drawable.ic_tab_settings), contentDescription = null) },
+                    label = { Text("Settings") },
+                )
+            }
+        },
+    ) { insets ->
+        BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
+            val orbHeight = (maxHeight * 0.44f).coerceIn(140.dp, 320.dp)
+            val scroll = key(settings, linking) { rememberScrollState() }
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(scroll).padding(24.dp),
+                horizontalAlignment = if (settings || linking) Alignment.Start else Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                if (linking) {
+                    TextButton({ linking = false }, Modifier.heightIn(min = 48.dp)) {
+                        Text(if (settings) "Back to Settings" else "Back to Talk")
+                    }
+                    Text("Linked computer", style = MaterialTheme.typography.headlineSmall)
+                    Pairing(scenario, paired) {
+                        NotdotState.setStatus("Connected. Tap to talk.")
+                        if (!settings) linking = false
+                    }
+                } else if (settings) {
+                    MobileSettings(
+                        paired = paired,
+                        linkedComputer = { linking = true },
+                        permissions = permissions,
+                        reduceMotion = reduceMotion,
+                        setReduceMotion = {
+                            reduceMotion = it
+                            preferences.edit().putBoolean("reduce_motion", it).apply()
+                        },
+                    )
+                } else {
+                    val update = task.takeIf { showTask }
+                    Orb(
+                        orb.copy(
+                            task = update?.task ?: orb.task,
+                            reducedMotion = reduceMotion || !android.animation.ValueAnimator.areAnimatorsEnabled(),
+                        ),
+                        Modifier.height(orbHeight).fillMaxWidth(),
+                    )
+                    update?.let { statusUpdate ->
+                        Card(Modifier.fillMaxWidth()) {
+                            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(statusUpdate.heading, style = MaterialTheme.typography.titleSmall)
+                                Text(statusUpdate.detail, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                                Text("Ask “How are my tasks doing?”", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                    val voiceStatus = when {
+                        conversation && talking == TalkState.LISTENING -> "Listening · say ‘That’s all’ to end"
+                        !paired -> "Link this phone to your computer to talk."
+                        else -> status
+                    }
+                    if (voiceStatus != "Tap to talk") {
+                        Text(voiceStatus, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                    }
+                    Button({ if (paired) talk(false) else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
+                        Text(
+                            when (talking) {
+                                TalkState.IDLE -> if (conversation) "End conversation" else if (paired) "Tap to talk" else "Link this phone"
+                                TalkState.LISTENING -> "Listening · tap to stop"
+                                TalkState.REPLYING -> "Stop"
+                            },
+                        )
+                    }
+                    if (paired && !effects.surface && !conversation && talking == TalkState.IDLE) {
+                        OutlinedButton({ talk(true) }, Modifier.heightIn(min = 48.dp)) { Text("Start conversation") }
+                    }
+                    if (effects.surface) {
+                        OutlinedButton({ VoiceSessionService.stop(context) }, Modifier.heightIn(min = 48.dp)) { Text("Stop hands-free") }
+                    } else if (paired && !conversation && talking == TalkState.IDLE) {
+                        OutlinedButton(start, Modifier.heightIn(min = 48.dp)) { Text("Start hands-free") }
                     }
                 }
-            }
-        }
-        Text(
-            if (conversation && talking == TalkState.LISTENING) "Listening · say ‘That’s all’ to end" else status,
-            color = Color.White,
-            style = MaterialTheme.typography.titleMedium,
-        )
-        val context = androidx.compose.ui.platform.LocalContext.current
-        if (!linking) Button({ if (paired) talk(false) else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
-            Text(
-                when (talking) {
-                    TalkState.IDLE -> if (conversation) "End conversation" else if (paired) "Tap to talk" else "Link this phone"
-                    TalkState.LISTENING -> "Listening · tap to stop"
-                    TalkState.REPLYING -> "Stop"
-                },
-            )
-        }
-        if (!linking && paired && !effects.surface && !conversation && talking == TalkState.IDLE) {
-            OutlinedButton({ talk(true) }, Modifier.heightIn(min = 48.dp)) { Text("Start conversation") }
-        }
-        if (effects.surface) {
-            OutlinedButton({ VoiceSessionService.stop(context) }, Modifier.heightIn(min = 48.dp)) { Text("Stop hands-free") }
-        } else {
-            OutlinedButton(start, Modifier.heightIn(min = 48.dp)) { Text("Hands-free (experimental)") }
-        }
-        OutlinedButton({
-            TalkPath.hidden()
-            linking = !linking
-        }, Modifier.heightIn(min = 48.dp)) { Text("Linked computer") }
-        if (BuildConfig.DEBUG && BuildConfig.PERSONAL_WAKE_LAB && !linking) {
-            OutlinedButton(
-                { context.startActivity(android.content.Intent(context, PersonalWakeActivity::class.java)) },
-                Modifier.heightIn(min = 48.dp),
-            ) { Text("Personal wake phrase (experiment)") }
-        }
-        if (linking) {
-            OutlinedButton(permissions, Modifier.heightIn(min = 48.dp)) { Text("App permissions") }
-            Text("Choose While using the app for the microphone. Start hands-free to keep listening with a stoppable notification.", color = Color(0xFFB4C5D5), style = MaterialTheme.typography.bodyMedium)
-            Pairing(scenario) {
-                NotdotState.setStatus("Connected. Tap to talk.")
-                linking = false
             }
         }
     }
 }
 
 @Composable
-private fun Pairing(scenario: String?, onConnected: () -> Unit) {
+private fun MobileSettings(
+    paired: Boolean,
+    linkedComputer: () -> Unit,
+    permissions: () -> Unit,
+    reduceMotion: Boolean,
+    setReduceMotion: (Boolean) -> Unit,
+) {
+    val context = LocalContext.current
+    Text("Settings", style = MaterialTheme.typography.headlineSmall)
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(if (paired) "This phone is linked" else "Link your phone to talk", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(linkedComputer, Modifier.heightIn(min = 48.dp)) { Text("Linked computer") }
+        }
+    }
+    Text("Voice and wake", style = MaterialTheme.typography.titleMedium)
+    Text("Change the reply voice in Settings on your linked computer.")
+    Text("Hands-free is in beta. Start it on the Talk tab, then say “${NotdotState.wakePhrase}”. A notification lets you stop it in the background.")
+    HorizontalDivider()
+    Text("Appearance", style = MaterialTheme.typography.titleMedium)
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = reduceMotion, role = Role.Switch, onValueChange = setReduceMotion),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("Reduce orb motion", Modifier.weight(1f))
+        Switch(checked = reduceMotion, onCheckedChange = null)
+    }
+    HorizontalDivider()
+    Text("Permissions", style = MaterialTheme.typography.titleMedium)
+    OutlinedButton(permissions, Modifier.heightIn(min = 48.dp)) { Text("App permissions") }
+    if (BuildConfig.DEBUG && BuildConfig.PERSONAL_WAKE_LAB) {
+        OutlinedButton(
+            { context.startActivity(android.content.Intent(context, PersonalWakeActivity::class.java)) },
+            Modifier.heightIn(min = 48.dp),
+        ) { Text("Personal wake phrase (experiment)") }
+    }
+}
+
+@Composable
+private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit) {
     val scope = rememberCoroutineScope()
     val context = androidx.compose.ui.platform.LocalContext.current
     // Identity and paired computer survive restarts (Keystore-sealed).
     val store = remember { IdentityStore.standard(context) }
     var link by remember { mutableStateOf(NotdotState.link ?: runCatching { store.restoreLink() }.getOrElse { PhoneLink() }) }
-    // Voice turns use whichever link this screen holds.
-    LaunchedEffect(link) {
-        NotdotState.link = link
-        NotdotState.linked = link.pairedRecord() != null
-    }
     var qr by remember { mutableStateOf("") }
-    var message by remember { mutableStateOf("Not linked") }
+    var message by remember { mutableStateOf("") }
     var showSensitive by remember { mutableStateOf(scenario != null) }
     val sensitive = remember {
         val backend: SensitiveActionsBackend = scenario?.let(::ScriptedSensitiveActions)
@@ -315,6 +411,8 @@ private fun Pairing(scenario: String?, onConnected: () -> Unit) {
                 StepUpKeys.clear(context)
             }
             link = PhoneLink()
+            NotdotState.link = link
+            NotdotState.linked = false
             message = detail
         }
     }
@@ -333,6 +431,7 @@ private fun Pairing(scenario: String?, onConnected: () -> Unit) {
                 when (val result = link.awaitApproval()) {
                     is PairResult.Approved -> {
                         store.savePairedRecord(link.pairedRecord())
+                        NotdotState.link = link
                         NotdotState.linked = true
                         val route = link.connect(false)
                         if (route != LinkRoute.DISCONNECTED) onConnected()
@@ -348,6 +447,8 @@ private fun Pairing(scenario: String?, onConnected: () -> Unit) {
                     StepUpKeys.clear(context)
                 }
                 link = PhoneLink()
+                NotdotState.link = link
+                NotdotState.linked = false
                 e.detail
             } catch (e: Exception) {
                 e.message ?: "Could not link"
@@ -380,7 +481,7 @@ private fun Pairing(scenario: String?, onConnected: () -> Unit) {
         } else {
             OutlinedButton({ showPaste = true }, Modifier.heightIn(min = 48.dp)) { Text("Pair without a camera") }
         }
-        Text(message, color = Color.White)
+        Text(message.ifEmpty { if (paired) "Linked" else "Not linked" }, color = Color.White)
         OutlinedButton({ showSensitive = !showSensitive }, Modifier.heightIn(min = 48.dp)) { Text("Sensitive actions") }
         if (showSensitive) SensitiveActionsScreen(sensitive)
     }

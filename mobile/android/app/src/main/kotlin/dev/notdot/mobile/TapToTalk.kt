@@ -9,6 +9,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import uniffi.notdot_mobile_core.VoiceTurnResult
 
 /** 16 kHz mono PCM16 microphone audio for one request (faked in JVM tests). */
 interface PcmSource {
@@ -132,15 +133,18 @@ object TalkPath {
         _conversation.value = conversation && !wasBusy
         return path.tap().also {
             if (!it) endConversation()
-            else if (wasBusy) NotdotState.voice(VoiceUi.Finished(
-                uniffi.notdot_mobile_core.VoiceTurnResult("", "", true),
-            ))
+            else if (wasBusy) NotdotState.voice(VoiceUi.Finished(VoiceTurnResult("", "", true)))
         }
     }
 
     fun hidden() {
+        val path = get()
+        val wasListening = path.state == TalkState.LISTENING
         endConversation()
-        get().hidden()
+        path.hidden()
+        if (wasListening && path.state == TalkState.IDLE) {
+            NotdotState.voice(VoiceUi.Finished(VoiceTurnResult("", "", true)))
+        }
     }
 
     private fun endConversation() {

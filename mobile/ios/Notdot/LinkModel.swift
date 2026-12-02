@@ -5,6 +5,7 @@ import Foundation
 /// (see IdentityStore), so a restarted app reconnects without pairing.
 @MainActor
 final class LinkModel: ObservableObject {
+    @Published private(set) var paired = false
     @Published private(set) var code: String?
     @Published private(set) var message = "Not linked"
     @Published private(set) var route: LinkRoute = .disconnected
@@ -18,10 +19,12 @@ final class LinkModel: ObservableObject {
         self.store = store
         // Restoring reads the Keychain only; nothing is created until the
         // user starts pairing. If it cannot be read, start unpaired.
+        let record = try? store.pairedRecord()
         if let identity = try? store.identity(),
-           let restored = try? PhoneLink.restore(identity: identity, paired: try? store.pairedRecord()) {
+           let restored = try? PhoneLink.restore(identity: identity, paired: record) {
             link = restored
-            message = (try? store.pairedRecord()) == nil ? "Not linked" : "Linked; not connected"
+            paired = record != nil
+            if paired { message = "Linked; not connected" }
         } else {
             link = PhoneLink()
         }
@@ -43,6 +46,7 @@ final class LinkModel: ObservableObject {
             switch try await link.awaitApproval() {
             case .approved:
                 try store.savePairedRecord(await link.pairedRecord())
+                paired = true
                 message = "Linked"
                 route = try await link.connect(relayOnly: false)
             case .denied:
@@ -70,6 +74,7 @@ final class LinkModel: ObservableObject {
         try? store.clear()
         ActiveStepUpKey.clear()
         link = PhoneLink()
+        paired = false
         code = nil
         route = .disconnected
         notes = []

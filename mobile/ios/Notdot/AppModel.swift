@@ -198,8 +198,12 @@ final class AppModel: ObservableObject {
 
     /// Stop listening when the phone is no longer available for a foreground turn.
     func leaveConversation() {
+        let wasListening = tapToTalk?.isCapturing == true
         endConversation()
         tapToTalk?.hidden()
+        if wasListening && tapToTalk?.state == .idle {
+            voice(.finished(cancelled: true, hasReply: false))
+        }
     }
 
     private func endConversation() {

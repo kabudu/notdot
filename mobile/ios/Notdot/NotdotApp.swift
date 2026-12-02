@@ -7,7 +7,7 @@ struct NotdotApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
+            ContentView(link: model.link)
                 .environmentObject(model)
                 .preferredColorScheme(.dark)
         }

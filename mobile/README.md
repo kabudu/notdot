@@ -4,6 +4,12 @@ Status: **private prototype on a draft branch.** Native SwiftUI (iOS) and Jetpac
 
 The conversation is voice-only. Text fields exist only for setup (pairing). There is no chat composer.
 
+Use the bottom tabs to switch between **Talk** and **Settings**. On a new
+phone, choose **Link this phone** on Talk to scan the computer’s pairing QR
+code. After setup, manage the connection under **Settings → Linked computer**.
+Settings also explains hands-free wake, links to app permissions, and offers
+reduced orb motion. Change the reply voice on your linked computer.
+
 Tap to talk sends one request. On the home screen, Start conversation listens
 again for up to six seconds once each reply has finished playing. Say “That’s
 all”, use Stop, or leave the screen to end the session. This is a foreground

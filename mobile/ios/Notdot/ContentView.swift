@@ -7,9 +7,16 @@ import UniformTypeIdentifiers
 /// way to speak to the computer); hands-free wake is an opt-in experiment.
 /// There is no conversation text field; text appears only in setup (pairing).
 struct ContentView: View {
+    private enum Tab { case talk, settings }
+
+    @ObservedObject var link: LinkModel
     @EnvironmentObject private var model: AppModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
+    @Environment(\.openURL) private var openURL
+    @AppStorage("reduceOrbMotion") private var reduceMotion = false
     @State private var taskStatus: PhoneTaskStatus?
+    @State private var tab: Tab = Self.openSensitive ? .settings : .talk
     @State private var showingLink = Self.openSensitive
     #if DEBUG
     /// Debug-only: open the sensitive-actions screen at launch (UI tests).
@@ -19,57 +26,25 @@ struct ContentView: View {
     #endif
 
     var body: some View {
-        ZStack {
-            Color(red: 0.02, green: 0.04, blue: 0.08).ignoresSafeArea()
-            VStack(spacing: 24) {
-                OrbView(state: taskOrb)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                if showTask, let taskStatus, !taskStatus.heading.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(taskStatus.heading).font(.headline)
-                        Text(taskStatus.detail).font(.subheadline).lineLimit(3)
-                        Text("Ask “How are my tasks doing?”").font(.caption)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
-                }
-                Text(model.conversation && model.talk == .listening ? "Listening · say ‘That’s all’ to end" : model.status)
-                    .font(.title3)
-                    .foregroundStyle(.white)
-                    .accessibilityAddTraits(.updatesFrequently)
-                Button(talkTitle) { model.tapTalk() }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
-                    .frame(minHeight: 44)
-                    .accessibilityHint("Listens for one request, sends it to your computer and plays the reply.")
-                if !model.effects.surface && !model.conversation && model.talk == .idle {
-                    Button("Start conversation") { model.tapTalk(startConversation: true) }
-                        .frame(minHeight: 44)
-                        .accessibilityHint("Listens again briefly after each reply. Say That’s all to end.")
-                }
-                if model.effects.surface {
-                    Button("Stop hands-free") { model.handle(.stop) }
-                        .frame(minHeight: 44)
-                } else {
-                    Button("Hands-free (experimental)") { model.start(source: .app) }
-                        .frame(minHeight: 44)
-                        .accessibilityHint("Listens for your companion's name until you stop or it goes quiet.")
-                }
-                Button("Linked computer") {
-                    model.leaveConversation()
-                    taskStatus = nil
-                    showingLink = true
-                }
-                    .frame(minHeight: 44)
-            }
-            .padding()
+        TabView(selection: $tab) {
+            talkScreen
+                .tabItem { Label("Talk", systemImage: "mic") }
+                .tag(Tab.talk)
+            settingsScreen
+                .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
+                .tag(Tab.settings)
         }
-        .sheet(isPresented: $showingLink) { PairingView(link: model.link) }
+        .onChange(of: tab) { _, selected in
+            if selected == .settings { model.leaveConversation() }
+        }
+        .onChange(of: link.paired) { _, paired in
+            if paired && tab == .talk { showingLink = false }
+        }
+        .sheet(isPresented: $showingLink) { PairingView(link: link) }
         .task(id: showTask) {
-            guard showTask else { return }
+            guard showTask else { taskStatus = nil; return }
             while !Task.isCancelled {
-                let status = await model.link.taskStatus()
+                let status = await link.taskStatus()
                 guard !Task.isCancelled else { return }
                 taskStatus = status
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
@@ -77,18 +52,108 @@ struct ContentView: View {
         }
     }
 
+    private var talkScreen: some View {
+        ZStack {
+            Color(red: 0.02, green: 0.04, blue: 0.08).ignoresSafeArea()
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(spacing: 16) {
+                        OrbView(state: taskOrb)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: min(320, max(140, geometry.size.height * 0.44)))
+                        if showTask, let taskStatus, !taskStatus.heading.isEmpty {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(taskStatus.heading).font(.headline)
+                                Text(taskStatus.detail).font(.subheadline).lineLimit(3)
+                                Text("Ask “How are my tasks doing?”").font(.caption)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(14)
+                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                        }
+                        if talkStatus != "Tap to talk" {
+                            Text(talkStatus)
+                                .font(.title3)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.white)
+                                .accessibilityAddTraits(.updatesFrequently)
+                        }
+                        Button {
+                            if link.paired { model.tapTalk() }
+                            else { showingLink = true }
+                        } label: {
+                            Text(talkTitle).frame(maxWidth: .infinity, minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .accessibilityHint(link.paired ? "Talk to your linked computer." : "Opens the QR code scanner and pairing options.")
+                        if link.paired && !model.effects.surface && !model.conversation && model.talk == .idle {
+                            Button("Start conversation") { model.tapTalk(startConversation: true) }
+                                .frame(minHeight: 44)
+                                .accessibilityHint("Listens again briefly after each reply. Say That’s all to end.")
+                        }
+                        if model.effects.surface {
+                            Button("Stop hands-free") { model.handle(.stop) }
+                                .frame(minHeight: 44)
+                        } else if link.paired && !model.conversation && model.talk == .idle {
+                            Button("Start hands-free") { model.start(source: .app) }
+                                .frame(minHeight: 44)
+                                .accessibilityHint("Listens for your companion's name until you stop or it goes quiet.")
+                        }
+                    }
+                    .padding()
+                    .frame(maxWidth: 520)
+                    .frame(maxWidth: .infinity)
+                }
+            }
+        }
+    }
+
+    private var settingsScreen: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Button { showingLink = true } label: {
+                        LabeledContent("Linked computer", value: link.paired ? "Linked" : "Not linked")
+                    }
+                }
+                Section("Voice and wake") {
+                    Text("Change the reply voice in Settings on your linked computer.")
+                    Text("Hands-free is in beta. Start it on the Talk tab, then say “Hey Ava”. Stop it from the Live Activity or the Talk tab.")
+                }
+                Section("Appearance") {
+                    Toggle("Reduce orb motion", isOn: $reduceMotion)
+                }
+                Section("Permissions") {
+                    Button("App permissions") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+        }
+    }
+
     private var showTask: Bool {
-        scenePhase == .active && !showingLink && model.talk == .idle && !model.effects.surface && !model.conversation
+        scenePhase == .active && tab == .talk && link.paired && !showingLink &&
+            model.talk == .idle && !model.effects.surface && !model.conversation
     }
 
     private var taskOrb: OrbState {
         var orb = model.orb
+        orb.reducedMotion = reduceMotion || systemReduceMotion
         if showTask, let taskStatus { orb.task = taskStatus.task }
         return orb
     }
 
+    private var talkStatus: String {
+        if model.conversation && model.talk == .listening { return "Listening · say ‘That’s all’ to end" }
+        return link.paired ? model.status : "Link this phone to your computer to talk."
+    }
+
     private var talkTitle: String {
-        switch model.talk {
+        if !link.paired { return "Link this phone" }
+        return switch model.talk {
         case .idle: model.conversation ? "End conversation" : "Tap to talk"
         case .listening: "Listening · tap to stop"
         case .replying: "Stop"
@@ -98,6 +163,7 @@ struct ContentView: View {
 
 struct PairingView: View {
     @ObservedObject var link: LinkModel
+    @Environment(\.dismiss) private var dismiss
     @State private var path: [String] = ContentView.openSensitive ? ["sensitive"] : []
     @State private var scanning = false
     @State private var pairing = false
@@ -143,6 +209,9 @@ struct PairingView: View {
                 #endif
             }
             .navigationTitle("Linked computer")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Done") { dismiss() } }
+            }
             .navigationDestination(for: String.self) { _ in
                 SensitiveActionsView(model: link.sensitive)
             }
