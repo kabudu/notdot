@@ -23,8 +23,9 @@ To interrupt a reply, turn on **Settings → Voice and wake → Interrupt replie
 by voice**. While a reply plays on the Talk screen, say “Stop” to end it or
 “Actually…” followed by your correction. The phone uses echo cancellation
 and sends a short candidate to your linked computer for speech recognition.
-The computer uses your existing transcription provider. You can also tap
-Stop during playback.
+The computer uses your existing transcription provider. With Deepgram on
+Android, recognition starts while you speak. Playback continues until your
+command is confirmed. You can also tap Stop during playback.
 
 ## Task updates
 

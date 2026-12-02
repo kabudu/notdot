@@ -597,24 +597,55 @@ impl PhoneLink {
         {
             return Ok(SpokenInterruption::Ignore);
         }
-        let end = reply.floor_char_boundary(
-            reply
-                .len()
-                .min(notdot_link::voice::MAX_INTERRUPT_REPLY_BYTES),
-        );
         let op = Op::ProbeInterruption {
             audio: interruption_audio(&pcm16),
-            reply: reply[..end].chars().filter(|c| !c.is_control()).collect(),
+            reply: interruption_reply(&reply),
             sha256: Sha256::digest(&pcm16).into(),
         };
-        match self.call(id, op).await? {
-            ServerFrame::Done { result, .. } => Ok(match result["decision"].as_str() {
-                Some("stop") => SpokenInterruption::Stop,
-                Some("replace") => SpokenInterruption::Replace,
-                _ => SpokenInterruption::Ignore,
-            }),
-            other => Err(voice_refused(other)),
+        interruption_decision(self.call(id, op).await?)
+    }
+
+    /// Open recognition for an opt-in candidate while microphone audio arrives.
+    pub async fn begin_interruption_upload(
+        &self,
+        request_id: String,
+    ) -> Result<Arc<PhoneVoiceUpload>, MobileError> {
+        let id = parse_id(&request_id)?;
+        let link = self.state.lock().await.link.clone().ok_or_else(offline)?;
+        let upload = link
+            .begin_interruption_upload(id)
+            .await
+            .map_err(transport_error)?;
+        Ok(Arc::new(PhoneVoiceUpload {
+            request_id,
+            upload: Mutex::new(Some(upload)),
+        }))
+    }
+
+    pub async fn finish_interruption_upload(
+        &self,
+        upload: Arc<PhoneVoiceUpload>,
+        pcm16: Vec<u8>,
+        reply: String,
+    ) -> Result<SpokenInterruption, MobileError> {
+        let id = upload.request_id.clone();
+        let Some(inner) = upload.upload.lock().await.take() else {
+            return Err(link_error("This interruption has already ended."));
+        };
+        let response = async {
+            let mut replies = inner
+                .finish_interruption(interruption_reply(&reply), &pcm16)
+                .await?;
+            replies.next().await
+        };
+        if let Ok(Ok(Some(frame))) =
+            tokio::time::timeout(std::time::Duration::from_secs(6), response).await
+        {
+            return interruption_decision(frame);
         }
+        // An older desktop may close the unknown stream. Retry only the
+        // read-only recognition probe, using the same correction identifier.
+        self.probe_voice_interruption(id, pcm16, reply).await
     }
 
     pub async fn replace_voice(
@@ -627,6 +658,26 @@ impl PhoneLink {
         self.cancel_voice(previous).await?;
         self.receive_voice_turn(request_id, pcm16, listener, None, true)
             .await
+    }
+}
+
+fn interruption_reply(reply: &str) -> String {
+    let end = reply.floor_char_boundary(
+        reply
+            .len()
+            .min(notdot_link::voice::MAX_INTERRUPT_REPLY_BYTES),
+    );
+    reply[..end].chars().filter(|c| !c.is_control()).collect()
+}
+
+fn interruption_decision(frame: ServerFrame) -> Result<SpokenInterruption, MobileError> {
+    match frame {
+        ServerFrame::Done { result, .. } => Ok(match result["decision"].as_str() {
+            Some("stop") => SpokenInterruption::Stop,
+            Some("replace") => SpokenInterruption::Replace,
+            _ => SpokenInterruption::Ignore,
+        }),
+        frame => Err(voice_refused(frame)),
     }
 }
 
@@ -2308,9 +2359,31 @@ mod tests {
             let replacement = new_request_id();
             let correction = "Actually, tell me about the Moon";
             backend.set_interruption(&format!("Synthetic sentence 1. {correction}"));
+            let upload = phone
+                .begin_interruption_upload(replacement.clone())
+                .await
+                .unwrap();
+            let first_chunk = &candidate[..2560];
+            upload.send_pcm(first_chunk.to_vec()).await.unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while backend.interruption_bytes() == 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("The recogniser receives audio before the candidate is sealed");
+            assert_eq!(backend.interruption_bytes(), first_chunk.len() as u64);
+            assert_eq!(
+                backend.voice_turns(),
+                2,
+                "a partial capture does not start a turn"
+            );
+            for chunk in candidate[2560..].chunks(2560) {
+                upload.send_pcm(chunk.to_vec()).await.unwrap();
+            }
             assert_eq!(
                 phone
-                    .probe_voice_interruption(replacement.clone(), candidate.clone(), reply)
+                    .finish_interruption_upload(upload, candidate.clone(), reply)
                     .await
                     .unwrap(),
                 SpokenInterruption::Replace

@@ -29,7 +29,7 @@ use crate::{
     voice::{self, SyntheticVoice, VoiceAudio, VoiceSink, VoiceStream},
 };
 use std::{
-    collections::{BTreeMap, HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
@@ -96,6 +96,14 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(std::future::ready(None))
     }
 
+    fn prepare_interruption(
+        &self,
+        profile: String,
+        audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        self.prepare_voice(profile, audio)
+    }
+
     /// Recognise a bounded candidate without submitting it as a request.
     fn recognise_interruption(
         &self,
@@ -140,6 +148,7 @@ pub struct SyntheticBackend {
     voice: Mutex<SyntheticVoice>,
     voice_turns: std::sync::atomic::AtomicU64,
     interruption: Mutex<String>,
+    interruption_bytes: std::sync::atomic::AtomicU64,
 }
 impl SyntheticBackend {
     fn with<T>(&self, profile: &str, f: impl FnOnce(&mut ProfileData) -> T) -> T {
@@ -162,6 +171,10 @@ impl SyntheticBackend {
     /// Configure the buffered recognition result for a simulated interruption.
     pub fn set_interruption(&self, text: &str) {
         *self.interruption.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
+    }
+    pub fn interruption_bytes(&self) -> u64 {
+        self.interruption_bytes
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
     /// How many voice turns the fake pipeline has started.
     pub fn voice_turns(&self) -> u64 {
@@ -246,6 +259,26 @@ impl Backend for Arc<SyntheticBackend> {
             removed
         })))
     }
+    fn prepare_interruption(
+        &self,
+        _profile: String,
+        mut audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        let backend = self.clone();
+        Box::pin(async move {
+            while let Some(chunk) = audio.recv().await {
+                backend
+                    .interruption_bytes
+                    .fetch_add(chunk.len() as u64, std::sync::atomic::Ordering::Relaxed);
+            }
+            Some(Ok(backend
+                .interruption
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()))
+        })
+    }
+
     fn recognise_interruption(
         &self,
         _profile: String,
@@ -337,6 +370,7 @@ struct State {
     calls: HashMap<DeviceId, Calls>,
     voice: HashMap<DeviceId, voice::Runs>,
     corrections: HashMap<DeviceId, ConfirmedCorrection>,
+    interruption_uploads: HashSet<DeviceId>,
     step_up: StepUpDesk,
     policy: AttestationPolicy,
     store: Option<Arc<dyn ServiceStore>>,
@@ -344,6 +378,20 @@ struct State {
     closed: bool,
     tasks: tokio::task::JoinSet<()>,
 }
+pub(crate) struct InterruptionUpload {
+    service: Service,
+    device: DeviceId,
+}
+
+impl Drop for InterruptionUpload {
+    fn drop(&mut self) {
+        self.service
+            .lock()
+            .interruption_uploads
+            .remove(&self.device);
+    }
+}
+
 struct ConfirmedCorrection {
     id: RequestId,
     sha256: [u8; 32],
@@ -457,6 +505,7 @@ impl Service {
                 calls: HashMap::new(),
                 voice: HashMap::new(),
                 corrections: HashMap::new(),
+                interruption_uploads: HashSet::new(),
                 step_up: StepUpDesk::new(desktop),
                 policy: AttestationPolicy::default(),
                 store: None,
@@ -811,6 +860,81 @@ impl Service {
         }
     }
 
+    pub(crate) fn reserve_interruption(
+        &self,
+        device: &DeviceRecord,
+    ) -> Result<InterruptionUpload, OpError> {
+        if !device.allows(Scope::Converse) {
+            return Err(OpError::Forbidden);
+        }
+        let mut state = self.lock();
+        if state.closed || !state.interruption_uploads.insert(device.device) {
+            return Err(OpError::Busy);
+        }
+        Ok(InterruptionUpload {
+            service: self.clone(),
+            device: device.device,
+        })
+    }
+
+    pub(crate) fn prepare_interruption(
+        &self,
+        device: &DeviceRecord,
+        audio: tokio::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> BoxFuture<Option<Result<String, OpError>>> {
+        // The previous voice turn may still be producing its reply.
+        self.backend
+            .prepare_interruption(device.profile.id.clone(), audio)
+    }
+
+    pub(crate) async fn recognise_buffered_interruption(
+        &self,
+        device: &DeviceRecord,
+        audio: VoiceAudio,
+    ) -> Result<String, OpError> {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            self.backend
+                .recognise_interruption(device.profile.id.clone(), audio),
+        )
+        .await
+        .unwrap_or(Err(OpError::Busy))
+    }
+
+    pub(crate) fn interruption_result(
+        &self,
+        device: &DeviceRecord,
+        id: RequestId,
+        sha256: [u8; 32],
+        heard: &str,
+        reply: &str,
+    ) -> ServerFrame {
+        let mut state = self.lock();
+        if state.closed {
+            return ServerFrame::Cancelled { id };
+        }
+        let decision = match voice::classify_interruption(heard, reply) {
+            voice::Interruption::Ignore => "ignore",
+            voice::Interruption::Stop => "stop",
+            voice::Interruption::Replace(text) => {
+                state.corrections.insert(
+                    device.device,
+                    ConfirmedCorrection {
+                        id,
+                        sha256,
+                        text,
+                        expires: (self.clock)().saturating_add(15_000),
+                    },
+                );
+                "replace"
+            }
+        };
+        ServerFrame::Done {
+            id,
+            result: serde_json::json!({ "decision": decision }),
+        }
+    }
+
     /// Start an admitted voice turn with its checked audio and return its
     /// reply stream. Written down before it runs, like other side effects,
     /// so a turn interrupted by a restart is never run twice.
@@ -1008,40 +1132,15 @@ impl Service {
                 let result = tokio::select! {
                     biased;
                     _ = cancelled.wait_for(|value| *value) => return ServerFrame::Cancelled { id },
-                    result = tokio::time::timeout(
-                        std::time::Duration::from_secs(5),
-                        backend.recognise_interruption(profile, audio),
-                    ) => result.unwrap_or(Err(OpError::Busy)),
+                    result = self.recognise_buffered_interruption(device, audio) => result,
                 };
-                let heard = match result {
-                    Ok(heard) => heard,
-                    Err(error) => return failed(id, error),
-                };
-                let decision = match voice::classify_interruption(&heard, &reply) {
-                    voice::Interruption::Ignore => "ignore",
-                    voice::Interruption::Stop => "stop",
-                    voice::Interruption::Replace(text) => {
-                        let mut state = self.lock();
-                        if !state
-                            .calls
-                            .get(&device.device)
-                            .is_some_and(|calls| calls.in_flight.contains_key(&id))
-                        {
-                            return ServerFrame::Cancelled { id };
-                        }
-                        state.corrections.insert(
-                            device.device,
-                            ConfirmedCorrection {
-                                id,
-                                sha256,
-                                text,
-                                expires: (self.clock)().saturating_add(15_000),
-                            },
-                        );
-                        "replace"
+                match result {
+                    Ok(heard) if !*cancelled.borrow() => {
+                        self.interruption_result(device, id, sha256, &heard, &reply)
                     }
-                };
-                done(serde_json::json!({"decision": decision}))
+                    Ok(_) => ServerFrame::Cancelled { id },
+                    Err(error) => failed(id, error),
+                }
             }
             Op::AddNote { text } => {
                 if !need(Scope::Notes) {

@@ -1,5 +1,6 @@
 package dev.notdot.mobile
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Deferred
@@ -28,12 +29,19 @@ interface VoiceTurnClient {
         cancel(previous)
         return turn(id, pcm, listener)
     }
+    suspend fun beginInterruption(requestId: String): InterruptionUpload? = null
     suspend fun beginUpload(requestId: String): LiveVoiceUpload? = null
 }
 
 interface LiveVoiceUpload {
     suspend fun send(pcm: ByteArray)
     suspend fun finish(pcm: ByteArray, listener: VoiceReplyListener): VoiceTurnResult
+    fun close()
+}
+
+interface InterruptionUpload {
+    suspend fun send(pcm: ByteArray)
+    suspend fun finish(pcm: ByteArray, reply: String): SpokenInterruption
     fun close()
 }
 
@@ -111,6 +119,24 @@ class PhoneLinkClient(private val link: () -> PhoneLink?) : VoiceTurnClient {
         )
         return outcome.getOrThrow()
     }
+    override suspend fun beginInterruption(requestId: String): InterruptionUpload {
+        val link = current()
+        val upload = link.beginInterruptionUpload(requestId)
+        return object : InterruptionUpload {
+            override suspend fun send(pcm: ByteArray) = upload.sendPcm(pcm)
+            override suspend fun finish(pcm: ByteArray, reply: String): SpokenInterruption {
+                val started = android.os.SystemClock.elapsedRealtime()
+                val decision = link.finishInterruptionUpload(upload, pcm, reply)
+                if (BuildConfig.DEBUG) {
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                    android.util.Log.i("notdot.turn", "interruption_stream_seal_ms=$elapsed decision=$decision")
+                }
+                return decision
+            }
+            override fun close() = upload.destroy()
+        }
+    }
+
     override suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String): SpokenInterruption {
         val started = android.os.SystemClock.elapsedRealtime()
         val decision = current().probeVoiceInterruption(id, pcm, reply)
@@ -303,14 +329,73 @@ class VoiceTurns(
         }
     }
 
+    class LiveInterruption internal constructor(
+        val id: String,
+        scope: CoroutineScope,
+        client: VoiceTurnClient,
+    ) {
+        private val chunks = Channel<ByteArray>(capacity = 32)
+        private val final = CompletableDeferred<Pair<ByteArray, String>>()
+        private val result = scope.async {
+            val upload = try { client.beginInterruption(id) } catch (_: MobileException) { null }
+                ?: return@async null
+            try {
+                try {
+                    for (chunk in chunks) upload.send(chunk)
+                } catch (_: MobileException) {
+                    return@async null
+                }
+                val (pcm, reply) = final.await()
+                upload.finish(pcm, reply)
+            } finally {
+                upload.close()
+            }
+        }
+        private var offset = 0u
+
+        fun sendFrom(capture: RequestCapture, ending: Boolean): Boolean {
+            val chunk = capture.streamablePcm(offset)
+            if (chunk.size < 2560 && !ending) return true
+            for (start in chunk.indices step 2560) {
+                val packet = chunk.copyOfRange(start, minOf(start + 2560, chunk.size))
+                if (chunks.trySend(packet).isFailure) return false
+                offset += packet.size.toUInt()
+            }
+            return true
+        }
+
+        suspend fun finish(pcm: ByteArray, reply: String): SpokenInterruption? {
+            final.complete(pcm to reply)
+            chunks.close()
+            return result.await()
+        }
+
+        fun abandon() {
+            result.cancel()
+            chunks.cancel()
+            final.cancel()
+        }
+    }
+
+    fun startInterruptionUpload() = LiveInterruption(newRequestId(), scope, client)
+
     @Synchronized
     fun interruptionReplyId(): String? = replyId
 
-    suspend fun interrupt(pcm: ByteArray, previous: String, allowed: () -> Boolean): Boolean {
+    suspend fun interrupt(
+        pcm: ByteArray,
+        previous: String,
+        upload: LiveInterruption? = null,
+        allowed: () -> Boolean,
+    ): Boolean {
         val spoken = synchronized(this) { replyText.takeIf { replyId == previous } } ?: return false
         if (!allowed() || spoken.isBlank()) return false
-        val id = newRequestId()
-        val decision = try { client.probeInterrupt(id, pcm, spoken) } catch (_: MobileException) { return false }
+        val id = upload?.id ?: newRequestId()
+        val decision = try {
+            upload?.finish(pcm, spoken) ?: client.probeInterrupt(id, pcm, spoken)
+        } catch (_: MobileException) {
+            return false
+        }
         synchronized(this) {
             if (replyId != previous || !allowed() || decision == SpokenInterruption.IGNORE) return false
             requestId = null

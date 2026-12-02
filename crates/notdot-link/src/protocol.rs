@@ -140,6 +140,18 @@ pub enum ClientFrame {
     BeginVoice {
         id: RequestId,
     },
+    /// Begin recognising a candidate during reply playback.
+    BeginInterruption {
+        id: RequestId,
+    },
+    /// Complete a candidate without starting a model turn.
+    FinishInterruption {
+        id: RequestId,
+        samples: u32,
+        #[serde(with = "crate::b64_32")]
+        sha256: [u8; 32],
+        reply: String,
+    },
     /// Seal the upload before executing the request. Closing the stream
     /// without this frame discards the capture.
     FinishVoice {

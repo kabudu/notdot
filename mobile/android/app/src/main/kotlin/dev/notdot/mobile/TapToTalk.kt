@@ -136,6 +136,13 @@ object TalkPath {
     private val probeLock = Mutex()
     @Volatile private var interruptionEpoch = 0
 
+    private data class Candidate(
+        val reply: String,
+        val audio: ByteArray,
+        val upload: VoiceTurns.LiveInterruption?,
+        val speechEndedAt: Long,
+    )
+
     fun allowInterruption(enabled: Boolean) {
         if (interruptionEnabled && !enabled) interruptionEpoch++
         interruptionEnabled = enabled
@@ -158,43 +165,87 @@ object TalkPath {
                 val mic = microphone(echo = true) ?: return@launch
                 // Keep just the newest captured command while recognition is
                 // busy. Never block the microphone or build up a backlog.
-                val candidates = Channel<Pair<String, ByteArray>>(1, BufferOverflow.DROP_OLDEST)
+                val candidates = Channel<Candidate>(
+                    capacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST,
+                    onUndeliveredElement = { it.upload?.abandon() },
+                )
                 scope.launch {
-                    for ((reply, audio) in candidates) {
-                        probeLock.withLock {
-                            if (!recording.get() || interruptionEpoch != epoch) return@launch
-                            probing.set(true)
-                            try {
-                                if (controller.interrupt(audio, reply) { interruptionEnabled && interruptionEpoch == epoch }) {
-                                    candidates.cancel()
-                                    return@launch
+                    for ((reply, audio, upload, speechEndedAt) in candidates) {
+                        try {
+                            probeLock.withLock {
+                                if (!recording.get() || interruptionEpoch != epoch) return@launch
+                                probing.set(true)
+                                try {
+                                    if (controller.interrupt(audio, reply, upload) {
+                                            interruptionEnabled && interruptionEpoch == epoch
+                                        }) {
+                                        if (BuildConfig.DEBUG) {
+                                            val elapsed = android.os.SystemClock.elapsedRealtime() - speechEndedAt
+                                            android.util.Log.i("notdot.turn", "interruption_last_voice_to_stop_ms=$elapsed")
+                                        }
+                                        candidates.cancel()
+                                        return@launch
+                                    }
+                                } finally {
+                                    probing.set(false)
+                                    main.post { armFollowUp() }
                                 }
-                            } finally {
-                                probing.set(false)
-                                main.post { armFollowUp() }
                             }
+                        } finally {
+                            upload?.abandon()
                         }
                     }
                 }
+                var upload: VoiceTurns.LiveInterruption? = null
+                var uploadAttempted = false
                 try {
                     val packet = ByteArray(640)
                     RequestCapture.interruption().use { capture ->
                         while (recording.get()) {
                             val count = mic.read(packet)
                             if (count <= 0 || !recording.get()) break
-                            when (capture.pushPcm16(packet.copyOf(count))) {
-                                CaptureState.DONE -> {
-                                    val pcm = capture.takePcm16()
-                                    controller.interruptionReplyId()?.let { reply ->
-                                        candidates.trySend(reply to pcm)
-                                    }
+                            val state = capture.pushPcm16(packet.copyOf(count))
+                            if (state == CaptureState.SPEAKING && !uploadAttempted && !probing.get()
+                                && capture.streamablePcm(0u).isNotEmpty()
+                            ) {
+                                uploadAttempted = true
+                                upload = controller.startInterruptionUpload()
+                            }
+                            if (state == CaptureState.SPEAKING || state == CaptureState.DONE) {
+                                if (upload?.sendFrom(capture, ending = state == CaptureState.DONE) == false) {
+                                    upload?.abandon()
+                                    upload = null
                                 }
-                                CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> { capture.takePcm16() }
-                                CaptureState.SPEAKING, CaptureState.WAITING -> Unit
+                            }
+                            when (state) {
+                                CaptureState.DONE -> {
+                                    val speechEndedAt = android.os.SystemClock.elapsedRealtime() -
+                                        capture.trailingSilenceMs().toLong()
+                                    val pcm = capture.takePcm16()
+                                    val reply = controller.interruptionReplyId()
+                                    if (reply == null || candidates.trySend(Candidate(reply, pcm, upload, speechEndedAt)).isFailure) {
+                                        upload?.abandon()
+                                    }
+                                    upload = null
+                                    uploadAttempted = false
+                                }
+                                CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> {
+                                    capture.takePcm16()
+                                    upload?.abandon()
+                                    upload = null
+                                    uploadAttempted = false
+                                }
+                                CaptureState.WAITING -> {
+                                    upload?.abandon()
+                                    upload = null
+                                    uploadAttempted = false
+                                }
+                                CaptureState.SPEAKING -> Unit
                             }
                         }
                     }
                 } finally {
+                    upload?.abandon()
                     candidates.cancel()
                     mic.close()
                 }

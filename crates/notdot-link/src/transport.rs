@@ -677,8 +677,10 @@ async fn serve_link(connection: Connection, peer: DeviceId, state: Arc<DesktopSt
                     serve_voice_turn(&state, &record, id, op, &mut send, &mut recv).await;
                     return;
                 }
-                ClientFrame::BeginVoice { id } => {
-                    serve_live_upload(&state, &record, id, &mut send, &mut recv).await;
+                ClientFrame::BeginVoice { id } | ClientFrame::BeginInterruption { id } => {
+                    let interruption = matches!(request, ClientFrame::BeginInterruption { .. });
+                    serve_live_upload(&state, &record, id, &mut send, &mut recv, interruption)
+                        .await;
                     return;
                 }
                 ClientFrame::Resume { id, next } => {
@@ -692,14 +694,14 @@ async fn serve_link(connection: Connection, peer: DeviceId, state: Arc<DesktopSt
                     }
                     return;
                 }
-                ClientFrame::Audio { id, .. } | ClientFrame::FinishVoice { id, .. } => {
-                    ServerFrame::Failed {
-                        id,
-                        error: OpError::BadRequest {
-                            reason: "audio without a voice turn".into(),
-                        },
-                    }
-                }
+                ClientFrame::Audio { id, .. }
+                | ClientFrame::FinishVoice { id, .. }
+                | ClientFrame::FinishInterruption { id, .. } => ServerFrame::Failed {
+                    id,
+                    error: OpError::BadRequest {
+                        reason: "audio without a voice turn".into(),
+                    },
+                },
                 ClientFrame::Hello { versions } if versions.contains(&LINK_VERSION) => {
                     ServerFrame::Welcome {
                         version: LINK_VERSION,
@@ -842,13 +844,24 @@ async fn serve_live_upload(
     id: RequestId,
     send: &mut iroh::endpoint::SendStream,
     recv: &mut iroh::endpoint::RecvStream,
+    interruption: bool,
 ) {
     let reply = async {
         if !record.allows(crate::pairing::Scope::Converse) {
             return Err(OpError::Forbidden);
         }
         let (chunks, receiver) = tokio::sync::mpsc::channel(16);
-        let mut preparation = state.service.prepare_voice(record, id, receiver);
+        let _reservation = if interruption {
+            Some(state.service.reserve_interruption(record)?)
+        } else {
+            None
+        };
+        let mut preparation = if interruption {
+            state.service.prepare_interruption(record, receiver)
+        } else {
+            state.service.prepare_voice(record, id, receiver)
+        };
+        let limit = crate::voice::MAX_INTERRUPT_BYTES * 4;
         let upload = async {
             let mut pcm = Vec::new();
             loop {
@@ -856,7 +869,10 @@ async fn serve_live_upload(
                     Ok(Some(ClientFrame::Audio {
                         id: chunk_id,
                         pcm: chunk,
-                    })) if chunk_id == id && valid_upload_chunk(&chunk, pcm.len()) => {
+                    })) if chunk_id == id
+                        && valid_upload_chunk(&chunk, pcm.len())
+                        && (!interruption || pcm.len() + chunk.len() <= limit) =>
+                    {
                         pcm.extend_from_slice(&chunk);
                         let _ = chunks.send(chunk).await;
                     }
@@ -864,12 +880,28 @@ async fn serve_live_upload(
                         id: finish_id,
                         samples,
                         sha256,
-                    })) if finish_id == id
+                    })) if !interruption
+                        && finish_id == id
                         && !pcm.is_empty()
                         && pcm.len() / 2 == samples as usize
                         && crate::voice::audio_digest(&pcm) == sha256 =>
                     {
-                        return Ok(Some((pcm, samples, sha256)));
+                        return Ok(Some((pcm, samples, sha256, None)));
+                    }
+                    Ok(Some(ClientFrame::FinishInterruption {
+                        id: finish_id,
+                        samples,
+                        sha256,
+                        reply,
+                    })) if interruption
+                        && finish_id == id
+                        && !pcm.is_empty()
+                        && pcm.len() / 2 == samples as usize
+                        && !reply.is_empty()
+                        && reply.len() <= crate::voice::MAX_INTERRUPT_REPLY_BYTES
+                        && crate::voice::audio_digest(&pcm) == sha256 =>
+                    {
+                        return Ok(Some((pcm, samples, sha256, Some(reply))));
                     }
                     Ok(None) | Err(LinkError::Io(_)) => return Ok(None),
                     _ => {
@@ -881,7 +913,12 @@ async fn serve_live_upload(
             }
         };
         let (upload, early_result) = {
-            let upload = tokio::time::timeout(VOICE_UPLOAD_WAIT, upload);
+            let wait = if interruption {
+                Duration::from_secs(6)
+            } else {
+                VOICE_UPLOAD_WAIT
+            };
+            let upload = tokio::time::timeout(wait, upload);
             tokio::pin!(upload);
             tokio::select! {
                 result = &mut preparation => (upload.await, Some(result)),
@@ -889,7 +926,7 @@ async fn serve_live_upload(
             }
         };
         let Ok(upload) = upload else { return Ok(()) };
-        let Some((pcm, samples, sha256)) = upload? else {
+        let Some((pcm, samples, sha256, reply)) = upload? else {
             return Ok(());
         };
         // EOF tells the recogniser to finalise only after the seal is verified.
@@ -910,6 +947,27 @@ async fn serve_live_upload(
             rate,
             samples: crate::voice::samples(&pcm).unwrap_or_default(),
         };
+        if let Some(reply) = reply {
+            let heard = match tokio::time::timeout(Duration::from_secs(5), preparation).await {
+                Ok(Some(result)) => result?,
+                Ok(None) => {
+                    state
+                        .service
+                        .recognise_buffered_interruption(&record, audio)
+                        .await?
+                }
+                Err(_) => return Err(OpError::Busy),
+            };
+            let record = state
+                .authorize(record.device)
+                .map_err(|_| OpError::Forbidden)?;
+            let result = state
+                .service
+                .interruption_result(&record, id, sha256, &heard, &reply);
+            frame::write(send, &result).await.ok();
+            let _ = send.finish();
+            return Ok(());
+        }
         match state
             .service
             .voice_start(&record, id, op, audio, Some(preparation))
@@ -978,20 +1036,48 @@ impl VoiceUpload {
         Ok(())
     }
 
-    pub async fn finish(mut self) -> Result<VoiceReplies, LinkError> {
+    pub async fn finish(self) -> Result<VoiceReplies, LinkError> {
+        self.seal(None).await
+    }
+
+    pub async fn finish_interruption(
+        self,
+        reply: String,
+        pcm: &[u8],
+    ) -> Result<VoiceReplies, LinkError> {
+        use sha2::Digest;
+        if self.bytes != pcm.len()
+            || self.hash.clone().finalize().as_slice() != crate::voice::audio_digest(pcm)
+        {
+            return Err(LinkError::BadRequest(
+                "interruption audio differs from its upload",
+            ));
+        }
+        self.seal(Some(reply)).await
+    }
+
+    async fn seal(mut self, reply: Option<String>) -> Result<VoiceReplies, LinkError> {
         use sha2::Digest;
         if self.bytes == 0 {
             return Err(LinkError::BadRequest("empty voice upload"));
         }
-        frame::write(
-            &mut self.send,
-            &ClientFrame::FinishVoice {
-                id: self.id,
-                samples: (self.bytes / 2) as u32,
-                sha256: self.hash.finalize().into(),
+        let id = self.id;
+        let samples = (self.bytes / 2) as u32;
+        let sha256 = self.hash.finalize().into();
+        let frame = match reply {
+            Some(reply) => ClientFrame::FinishInterruption {
+                id,
+                samples,
+                sha256,
+                reply,
             },
-        )
-        .await?;
+            None => ClientFrame::FinishVoice {
+                id,
+                samples,
+                sha256,
+            },
+        };
+        frame::write(&mut self.send, &frame).await?;
         self.send.finish().map_err(|e| self.link.error(e))?;
         Ok(VoiceReplies {
             link: self.link,
@@ -1266,8 +1352,22 @@ impl Link {
 
     /// Open a capture upload on the authenticated link.
     pub async fn begin_voice_upload(&self, id: RequestId) -> Result<VoiceUpload, LinkError> {
+        self.open_voice_upload(id, ClientFrame::BeginVoice { id })
+            .await
+    }
+
+    pub async fn begin_interruption_upload(&self, id: RequestId) -> Result<VoiceUpload, LinkError> {
+        self.open_voice_upload(id, ClientFrame::BeginInterruption { id })
+            .await
+    }
+
+    async fn open_voice_upload(
+        &self,
+        id: RequestId,
+        begin: ClientFrame,
+    ) -> Result<VoiceUpload, LinkError> {
         let (mut send, recv) = self.connection.open_bi().await.map_err(|e| self.error(e))?;
-        frame::write(&mut send, &ClientFrame::BeginVoice { id }).await?;
+        frame::write(&mut send, &begin).await?;
         Ok(VoiceUpload {
             id,
             send,
