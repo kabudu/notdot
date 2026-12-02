@@ -2,9 +2,12 @@ package dev.notdot.mobile
 
 import android.opengl.EGL14
 import android.opengl.GLES20
+import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -137,6 +140,45 @@ class DeviceTest {
         assertEquals(LinkRoute.RELAY, link.connect(true))
         assertEquals(note, link.addNote(id, "Synthetic note"))
         assertEquals(1, link.listNotes().count { it == "Synthetic note" })
+        val task = link.readTaskStatus()
+        assertEquals("Needs you", task.heading)
+        assertEquals("Review the sample itinerary.", task.detail)
+        if (InstrumentationRegistry.getArguments().getString("notdotTaskCard") == "true") {
+            val instrumentation = InstrumentationRegistry.getInstrumentation()
+            val actualLink = NotdotState.link
+            val wasLinked = NotdotState.linked
+            NotdotState.link = link
+            NotdotState.linked = true
+            NotdotState.silent = true
+            val activity = instrumentation.startActivitySync(
+                Intent(instrumentation.targetContext, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            )
+            try {
+                var visibleLabels = emptyList<String>()
+                fun labels(node: android.view.accessibility.AccessibilityNodeInfo): List<String> = buildList {
+                    node.text?.toString()?.let(::add)
+                    for (index in 0 until node.childCount) node.getChild(index)?.let { addAll(labels(it)) }
+                }
+                val automation = instrumentation.uiAutomation
+                val found = withTimeoutOrNull(15_000) {
+                    while (true) {
+                        val root = automation.rootInActiveWindow
+                        visibleLabels = if (root?.packageName == instrumentation.targetContext.packageName) labels(root) else emptyList()
+                        if (visibleLabels.any { task.detail in it } && visibleLabels.any { "Start conversation" in it }) break
+                        delay(200)
+                    }
+                    true
+                }
+                val markers = listOf(task.heading, task.detail, "Start conversation", "Tap to talk", "Linked computer")
+                assertTrue("Visible markers: ${markers.filter { marker -> visibleLabels.any { marker in it } }}", found == true)
+            } finally {
+                instrumentation.runOnMainSync { activity.finish() }
+                NotdotState.link = actualLink
+                NotdotState.linked = wasLinked
+                NotdotState.silent = false
+            }
+        }
         println("emulator link: first route $first, then relay; retry committed once")
 
         // Tap to talk end to end over the real link: a spoken request over

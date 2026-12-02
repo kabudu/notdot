@@ -269,6 +269,9 @@ final class LinkEndToEndTests: XCTestCase {
         XCTAssertEqual(first, retried, "the retry returns the recorded outcome")
         let notes = try await link.listNotes()
         XCTAssertEqual(notes.filter { $0 == "Synthetic note" }.count, 1)
+        let task = try await link.readTaskStatus()
+        XCTAssertEqual(task.heading, "Needs you")
+        XCTAssertEqual(task.detail, "Review the sample itinerary.")
 
         // Tap to talk end to end with the real link: a spoken request over the
         // relay, then again after switching back to the direct route. The
@@ -288,7 +291,7 @@ final class LinkEndToEndTests: XCTestCase {
             for _ in 0..<1_000 where !seen.snapshot.contains(where: { if case .finished = $0 { return true }; return false }) {
                 try await Task.sleep(nanoseconds: 10_000_000)
             }
-            XCTAssertEqual(seen.snapshot.last, .finished(cancelled: false), "route \(route): \(seen.snapshot)")
+            XCTAssertEqual(seen.snapshot.last, .finished(cancelled: false, hasReply: true), "route \(route): \(seen.snapshot)")
             XCTAssertTrue(seen.snapshot.contains { if case .heard(let t) = $0 { return t.hasPrefix("synthetic request of") }; return false })
             XCTAssertEqual(sink.clips, [0, 1, 2], "every spoken sentence arrives once, in order")
             XCTAssertEqual(tap.state, .idle)
@@ -458,7 +461,7 @@ final class VoiceTurnsTests: XCTestCase {
         feed(turns, tone(ms: 500, amplitude: 0.2)) // Ignored: no wake yet.
         turns.wake()
         feed(turns, tone(ms: 300, amplitude: 0.0006) + tone(ms: 1500, amplitude: 0.2) + tone(ms: 1000, amplitude: 0.0006))
-        try await wait("finished") { seen.snapshot.contains(.finished(cancelled: false)) }
+        try await wait("finished") { seen.snapshot.contains(.finished(cancelled: false, hasReply: true)) }
         let sent = client.lock.withLock { client.sent }
         XCTAssertEqual(sent.count, 1)
         let ms = sent[0].count / 2 * 1000 / 16_000

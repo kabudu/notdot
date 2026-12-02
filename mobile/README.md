@@ -4,6 +4,11 @@ Status: **private prototype on a draft branch.** Native SwiftUI (iOS) and Jetpac
 
 The conversation is voice-only. Text fields exist only for setup (pairing). There is no chat composer.
 
+Tap to talk sends one request. On the home screen, Start conversation listens
+again for up to six seconds once each reply has finished playing. Say “That’s
+all”, use Stop, or leave the screen to end the session. This is a foreground
+mode and is separate from hands-free wake listening.
+
 ## Task updates
 
 When the paired computer reports a tracked task, the mobile home screen shows

@@ -56,6 +56,9 @@ async fn main() {
         .await
         .expect("desktop");
     desktop.set_profile_epoch("synthetic", 1);
+    if let Some(backend) = desktop.service().synthetic() {
+        backend.set_task_status("synthetic", "attention", "Review the sample itinerary.");
+    }
     desktop.set_attestation_policy(policy_from_env());
     desktop.online().await;
     let qr = desktop

@@ -18,6 +18,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var status = "Ready"
     /// Tap to talk: the default way to speak to the computer.
     @Published private(set) var talk: TalkState = .idle
+    @Published private(set) var conversation = false
     let link = LinkModel()
 
     private let session: VoiceSession
@@ -34,6 +35,8 @@ final class AppModel: ObservableObject {
     private nonisolated(unsafe) var tapToTalk: TapToTalk?
     /// Wake is ignored while a reply plays (and briefly after).
     private nonisolated let playback = PlaybackGate()
+    private var replyFinished = false
+    private var followUp: Task<Void, Never>?
 
     init() {
         let arguments = ProcessInfo.processInfo
@@ -67,10 +70,16 @@ final class AppModel: ObservableObject {
             startMicrophone: { try MainActor.assumeIsolated { try capture.start() } },
             stopMicrophone: { Task { @MainActor in if !AppModel.shared.effects.microphone { capture.stop() } } },
             playing: { player.playing },
-            onState: { state in Task { @MainActor in AppModel.shared.talk = state } })
+            onState: { state in Task { @MainActor in
+                AppModel.shared.talk = state
+                if state == .idle { AppModel.shared.armFollowUp() }
+            } })
         player.onPlaying = { [playback] active in
             playback.playback(active)
-            Task { @MainActor in AppModel.shared.tapToTalk?.changed() }
+            Task { @MainActor in
+                AppModel.shared.tapToTalk?.changed()
+                AppModel.shared.armFollowUp()
+            }
         }
         #if NOTDOT_WAKE
         if !silent, let models = Bundle.main.resourceURL?.appendingPathComponent("wake").path {
@@ -109,6 +118,7 @@ final class AppModel: ObservableObject {
         }
         capture.onInterruption = { [weak self] began, resume in
             Task { @MainActor in
+                if began { self?.leaveConversation() }
                 self?.handle(began ? .interruptionBegan : .interruptionEnded(shouldResume: resume))
             }
         }
@@ -124,9 +134,10 @@ final class AppModel: ObservableObject {
         case .active: handle(.appVisible)
         case .background:
             // Tap to talk only listens while the app is in use; a reply keeps playing.
-            tapToTalk?.hidden()
+            leaveConversation()
             handle(.appHidden)
-        default: break
+        case .inactive: leaveConversation()
+        @unknown default: break
         }
     }
 
@@ -136,6 +147,7 @@ final class AppModel: ObservableObject {
             status = "Silent test mode: microphone stays off"
             return
         }
+        leaveConversation()
         Task {
             if !AudioCapture.permitted, await AudioCapture.requestPermission() == false {
                 status = "Microphone access is off. Turn it on in Settings to talk hands-free."
@@ -147,7 +159,7 @@ final class AppModel: ObservableObject {
 
     /// Tap to talk (user action). While hands-free is running, a tap starts
     /// a request there instead (one microphone owner).
-    func tapTalk() {
+    func tapTalk(startConversation: Bool = false) {
         guard !silent else {
             status = "Silent test mode: microphone stays off"
             return
@@ -167,7 +179,46 @@ final class AppModel: ObservableObject {
                 status = "Link this phone to your computer to talk."
                 return
             }
-            if !tap.tap() { status = "The microphone could not start." }
+            let wasConversation = conversation
+            let wasBusy = tap.state != .idle
+            endConversation()
+            if !wasBusy && wasConversation {
+                status = "Conversation ended."
+                return
+            }
+            conversation = startConversation && !wasBusy
+            if !tap.tap() {
+                endConversation()
+                status = "The microphone could not start."
+            } else if wasBusy {
+                voice(.finished(cancelled: true, hasReply: false))
+            }
+        }
+    }
+
+    /// Stop listening when the phone is no longer available for a foreground turn.
+    func leaveConversation() {
+        endConversation()
+        tapToTalk?.hidden()
+    }
+
+    private func endConversation() {
+        conversation = false
+        replyFinished = false
+        followUp?.cancel()
+        followUp = nil
+    }
+
+    private func armFollowUp() {
+        guard conversation, replyFinished, tapToTalk?.state == .idle else { return }
+        replyFinished = false
+        followUp = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
+            guard let self, conversation, let tap = tapToTalk, tap.state == .idle else { return }
+            if !AudioCapture.permitted || !tap.tap() {
+                endConversation()
+                status = "The microphone could not start."
+            }
         }
     }
 
@@ -193,12 +244,22 @@ final class AppModel: ObservableObject {
         case .heard(let text): (mode, status) = (.thinking, "“\(text)”")
         case .replying(let text): (mode, status) = (.speaking, text)
         case .reconnecting: (mode, status) = (.thinking, "Reconnecting to your computer…")
-        case .finished(let cancelled): (mode, status) = (.idle, cancelled ? "Stopped." : idleText)
-        case .nothingHeard(let reason), .failed(let reason): (mode, status) = (.idle, reason)
+        case .finished(let cancelled, let hasReply):
+            let ended = conversation && !hasReply
+            if cancelled || !hasReply { endConversation() }
+            else { replyFinished = conversation }
+            (mode, status) = (.idle, cancelled ? "Stopped." : ended ? "Conversation ended." : idleText)
+        case .nothingHeard(let reason):
+            (mode, status) = (.idle, conversation ? "Conversation ended." : reason)
+            endConversation()
+        case .failed(let reason):
+            endConversation()
+            (mode, status) = (.idle, reason)
         }
         // Tap to talk runs without a hands-free session, so the orb follows every turn.
         orb.mode = mode
         tapToTalk?.changed()
+        armFollowUp()
     }
 
     func handle(_ event: SessionEvent) {

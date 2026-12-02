@@ -18,6 +18,10 @@ use tokio::sync::watch;
 #[allow(dead_code)]
 mod speech_queue;
 
+#[path = "../../../crates/notdot-orb/src/conversation.rs"]
+#[allow(dead_code)]
+mod conversation;
+
 /// Longest wait for a turn's reply to finish.
 pub const TURN_LIMIT: Duration = Duration::from_secs(180);
 const POLL: Duration = Duration::from_millis(50);
@@ -113,6 +117,9 @@ pub async fn run_prepared(
     })?;
     if *cancelled.borrow() {
         return Ok(None);
+    }
+    if conversation::is_goodbye(&heard) {
+        return Ok(Some(json!({"heard": heard, "reply": ""})));
     }
     let model_started = Instant::now();
     let transcription_ms = transcription_started.elapsed().as_millis();
@@ -429,6 +436,16 @@ mod tests {
             expected.extend(audio_events(i as u32, "audio/mpeg", s.as_bytes()));
         }
         assert_eq!(events, expected);
+    }
+
+    #[tokio::test]
+    async fn a_phone_goodbye_ends_without_submitting_or_speaking() {
+        let fake = Fake::new("That’s all.", vec!["This must not be spoken."]);
+        let (sink, _stream) = VoiceSink::detached();
+        let (_cancel, cancelled) = watch::channel(false);
+        let result = run(&fake, audio(), sink, cancelled).await.unwrap().unwrap();
+        assert_eq!(result["reply"], "");
+        assert!(fake.submitted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

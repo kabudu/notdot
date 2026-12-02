@@ -104,8 +104,57 @@ class TapToTalk(
 object TalkPath {
     private val _state = MutableStateFlow(TalkState.IDLE)
     val state: StateFlow<TalkState> = _state
+    private val _conversation = MutableStateFlow(false)
+    val conversation: StateFlow<Boolean> = _conversation
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    private var replyFinished = false
+    private val followUp = Runnable {
+        val path = get()
+        if (_conversation.value && path.state == TalkState.IDLE && !path.tap()) {
+            endConversation()
+            NotdotState.setStatus("The microphone could not start. Tap to try again.")
+        }
+    }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tap: TapToTalk? = null
+
+    // The activity calls these on the main thread. Playback and turn callbacks
+    // also post to it, so no callback schedules a capture while holding a lock.
+    fun tap(conversation: Boolean): Boolean {
+        val path = get()
+        val wasConversation = _conversation.value
+        val wasBusy = path.state != TalkState.IDLE
+        endConversation()
+        if (!wasBusy && wasConversation) {
+            NotdotState.setStatus("Conversation ended.")
+            return true
+        }
+        _conversation.value = conversation && !wasBusy
+        return path.tap().also {
+            if (!it) endConversation()
+            else if (wasBusy) NotdotState.voice(VoiceUi.Finished(
+                uniffi.notdot_mobile_core.VoiceTurnResult("", "", true),
+            ))
+        }
+    }
+
+    fun hidden() {
+        endConversation()
+        get().hidden()
+    }
+
+    private fun endConversation() {
+        _conversation.value = false
+        replyFinished = false
+        main.removeCallbacks(followUp)
+    }
+
+    private fun armFollowUp() {
+        if (_conversation.value && replyFinished && get().state == TalkState.IDLE) {
+            replyFinished = false
+            main.postDelayed(followUp, 600)
+        }
+    }
 
     @Synchronized
     fun get(): TapToTalk = tap ?: run {
@@ -117,7 +166,7 @@ object TalkPath {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - endedAt
                 android.util.Log.i("notdot.turn", "last_speech_to_playback_start_ms=$elapsed")
             }
-        }) { self?.changed() }
+        }) { main.post { self?.changed(); armFollowUp() } }
         val turns = VoiceTurns(PhoneLinkClient { NotdotState.link }, player, scope) { ui ->
             when (ui) {
                 VoiceUi.Listening -> lastSpeechAt.set(0)
@@ -132,10 +181,33 @@ object TalkPath {
                 is VoiceUi.NothingHeard -> android.util.Log.i("notdot.turn", "capture ended without speech")
                 else -> Unit
             }
-            NotdotState.voice(ui)
-            self?.changed()
+            main.post {
+                NotdotState.voice(ui)
+                self?.changed()
+                when (ui) {
+                    is VoiceUi.Finished -> {
+                        if (ui.result.cancelled || ui.result.reply.isBlank()) {
+                            if (_conversation.value && !ui.result.cancelled) NotdotState.setStatus("Conversation ended.")
+                            endConversation()
+                        }
+                        else {
+                            replyFinished = _conversation.value
+                            armFollowUp()
+                        }
+                    }
+                    is VoiceUi.NothingHeard -> if (_conversation.value) {
+                        endConversation()
+                        NotdotState.setStatus("Conversation ended.")
+                    }
+                    is VoiceUi.Failed -> endConversation()
+                    else -> Unit
+                }
+            }
         }
-        TapToTalk(turns, ::microphone, { player.playing }, { _state.value = it }).also {
+        TapToTalk(turns, ::microphone, { player.playing }, { state ->
+            _state.value = state
+            if (state == TalkState.IDLE) main.post { armFollowUp() }
+        }).also {
             self = it
             tap = it
         }

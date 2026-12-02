@@ -121,6 +121,7 @@ pub struct ProfileData {
     pub revision: u64,
     pub memories: Vec<String>,
     pub tasks_completed: u64,
+    task_status: Option<(&'static str, &'static str)>,
 }
 
 /// An in-memory store for tests and the desktop simulator.
@@ -141,6 +142,9 @@ impl SyntheticBackend {
     pub fn remember(&self, profile: &str, memory: &str) {
         self.with(profile, |d| d.memories.push(memory.to_owned()));
     }
+    pub fn set_task_status(&self, profile: &str, cue: &'static str, detail: &'static str) {
+        self.with(profile, |data| data.task_status = Some((cue, detail)));
+    }
     /// Configure the fake voice pipeline (tests and the simulator).
     pub fn set_voice(&self, voice: SyntheticVoice) {
         *self.voice.lock().unwrap_or_else(|e| e.into_inner()) = voice;
@@ -154,6 +158,11 @@ fn ready<T: Send + 'static>(value: T) -> BoxFuture<T> {
     Box::pin(std::future::ready(value))
 }
 impl Backend for Arc<SyntheticBackend> {
+    fn read_task_status(&self, profile: String) -> BoxFuture<Result<serde_json::Value, OpError>> {
+        let (cue, detail) = self.with(&profile, |data| data.task_status.unwrap_or(("none", "")));
+        ready(Ok(serde_json::json!({"cue": cue, "detail": detail})))
+    }
+
     fn add_note(&self, profile: String, text: String) -> BoxFuture<Result<u64, OpError>> {
         ready(self.with(&profile, |data| {
             if data.notes.len() >= MAX_NOTES_PER_PROFILE {

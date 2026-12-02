@@ -56,13 +56,16 @@ import uniffi.notdot_mobile_core.SessionEvent
  */
 class MainActivity : ComponentActivity() {
     private var foreground by mutableStateOf(false)
+    private var pendingConversation = false
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted[Manifest.permission.RECORD_AUDIO] == true) VoiceSessionService.start(this)
         else NotdotState.setStatus("Microphone access is off. Turn it on in Settings to talk hands-free.")
     }
 
     private val talkMicrophone = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) talk() else NotdotState.setStatus("Microphone access is off. Turn it on in Settings to talk.")
+        if (granted) talk(pendingConversation)
+        else NotdotState.setStatus("Microphone access is off. Turn it on in Settings to talk.")
+        pendingConversation = false
     }
 
     private val notification = registerForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -128,12 +131,13 @@ class MainActivity : ComponentActivity() {
      * Tap to talk (user action, app visible). While hands-free is running,
      * a tap starts a request there instead (one microphone owner).
      */
-    private fun talk() {
+    private fun talk(conversation: Boolean) {
         if (NotdotState.silent) {
             NotdotState.setStatus("Silent test mode: microphone stays off")
             return
         }
         if (!permitted()) {
+            pendingConversation = conversation
             talkMicrophone.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
@@ -146,7 +150,7 @@ class MainActivity : ComponentActivity() {
             NotdotState.setStatus("Link this phone to your computer to talk.")
             return
         }
-        if (!tap.tap()) NotdotState.setStatus("The microphone could not start. Please try again.")
+        if (!TalkPath.tap(conversation)) NotdotState.setStatus("The microphone could not start. Please try again.")
     }
 
     override fun onStart() {
@@ -161,10 +165,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onPause() {
+        TalkPath.hidden()
+        super.onPause()
+    }
+
     override fun onStop() {
         foreground = false
-        // Tap to talk only listens while the app is in use; a reply keeps playing.
-        TalkPath.get().hidden()
         NotdotState.handle(SessionEvent.AppHidden, permitted())
         super.onStop()
     }
@@ -177,6 +184,7 @@ class MainActivity : ComponentActivity() {
             NotdotState.setStatus("Silent test mode: microphone stays off")
             return
         }
+        TalkPath.hidden()
         if (permitted()) {
             if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
                 notification.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -192,7 +200,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun Home(
-    talk: () -> Unit,
+    talk: (Boolean) -> Unit,
     start: () -> Unit,
     permissions: () -> Unit,
     taskStatus: suspend () -> PhoneTaskStatus?,
@@ -201,13 +209,14 @@ private fun Home(
 ) {
     val effects by NotdotState.effects.collectAsState()
     val talking by TalkPath.state.collectAsState()
+    val conversation by TalkPath.conversation.collectAsState()
     val paired by NotdotState.paired.collectAsState()
     val status by NotdotState.status.collectAsState()
     val orb by NotdotState.orb.collectAsState()
     var linking by remember { mutableStateOf(scenario != null) }
     var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
-    val showTask = foreground && paired && !linking && talking == TalkState.IDLE && !effects.surface
-    LaunchedEffect(foreground, paired, linking, talking, effects.surface) {
+    val showTask = foreground && paired && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
+    LaunchedEffect(foreground, paired, linking, talking, effects.surface, conversation) {
         if (!paired || linking) {
             task = null
             return@LaunchedEffect
@@ -237,23 +246,33 @@ private fun Home(
                 }
             }
         }
-        Text(status, color = Color.White, style = MaterialTheme.typography.titleMedium)
+        Text(
+            if (conversation && talking == TalkState.LISTENING) "Listening · say ‘That’s all’ to end" else status,
+            color = Color.White,
+            style = MaterialTheme.typography.titleMedium,
+        )
         val context = androidx.compose.ui.platform.LocalContext.current
-        if (!linking) Button({ if (paired) talk() else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
+        if (!linking) Button({ if (paired) talk(false) else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
             Text(
                 when (talking) {
-                    TalkState.IDLE -> if (paired) "Tap to talk" else "Link this phone"
+                    TalkState.IDLE -> if (conversation) "End conversation" else if (paired) "Tap to talk" else "Link this phone"
                     TalkState.LISTENING -> "Listening · tap to stop"
                     TalkState.REPLYING -> "Stop"
                 },
             )
+        }
+        if (!linking && paired && !effects.surface && !conversation && talking == TalkState.IDLE) {
+            OutlinedButton({ talk(true) }, Modifier.heightIn(min = 48.dp)) { Text("Start conversation") }
         }
         if (effects.surface) {
             OutlinedButton({ VoiceSessionService.stop(context) }, Modifier.heightIn(min = 48.dp)) { Text("Stop hands-free") }
         } else {
             OutlinedButton(start, Modifier.heightIn(min = 48.dp)) { Text("Hands-free (experimental)") }
         }
-        OutlinedButton({ linking = !linking }, Modifier.heightIn(min = 48.dp)) { Text("Linked computer") }
+        OutlinedButton({
+            TalkPath.hidden()
+            linking = !linking
+        }, Modifier.heightIn(min = 48.dp)) { Text("Linked computer") }
         if (BuildConfig.DEBUG && BuildConfig.PERSONAL_WAKE_LAB && !linking) {
             OutlinedButton(
                 { context.startActivity(android.content.Intent(context, PersonalWakeActivity::class.java)) },

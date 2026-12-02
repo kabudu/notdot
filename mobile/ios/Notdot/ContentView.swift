@@ -34,7 +34,7 @@ struct ContentView: View {
                     .padding(14)
                     .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
                 }
-                Text(model.status)
+                Text(model.conversation && model.talk == .listening ? "Listening · say ‘That’s all’ to end" : model.status)
                     .font(.title3)
                     .foregroundStyle(.white)
                     .accessibilityAddTraits(.updatesFrequently)
@@ -43,6 +43,11 @@ struct ContentView: View {
                     .controlSize(.large)
                     .frame(minHeight: 44)
                     .accessibilityHint("Listens for one request, sends it to your computer and plays the reply.")
+                if !model.effects.surface && !model.conversation && model.talk == .idle {
+                    Button("Start conversation") { model.tapTalk(startConversation: true) }
+                        .frame(minHeight: 44)
+                        .accessibilityHint("Listens again briefly after each reply. Say That’s all to end.")
+                }
                 if model.effects.surface {
                     Button("Stop hands-free") { model.handle(.stop) }
                         .frame(minHeight: 44)
@@ -52,6 +57,7 @@ struct ContentView: View {
                         .accessibilityHint("Listens for your companion's name until you stop or it goes quiet.")
                 }
                 Button("Linked computer") {
+                    model.leaveConversation()
                     taskStatus = nil
                     showingLink = true
                 }
@@ -72,7 +78,7 @@ struct ContentView: View {
     }
 
     private var showTask: Bool {
-        scenePhase == .active && !showingLink && model.talk == .idle && !model.effects.surface
+        scenePhase == .active && !showingLink && model.talk == .idle && !model.effects.surface && !model.conversation
     }
 
     private var taskOrb: OrbState {
@@ -83,7 +89,7 @@ struct ContentView: View {
 
     private var talkTitle: String {
         switch model.talk {
-        case .idle: "Tap to talk"
+        case .idle: model.conversation ? "End conversation" : "Tap to talk"
         case .listening: "Listening · tap to stop"
         case .replying: "Stop"
         }

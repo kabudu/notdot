@@ -18,7 +18,7 @@ protocol ReplySink: AnyObject {
 enum VoiceUi: Equatable {
     case listening, sending
     case heard(String), replying(String), reconnecting(UInt32)
-    case finished(cancelled: Bool)
+    case finished(cancelled: Bool, hasReply: Bool)
     case nothingHeard(String), failed(String)
 }
 
@@ -112,7 +112,7 @@ final class VoiceTurns: @unchecked Sendable {
             do {
                 try await client.ensureConnected()
                 let result = try await client.turn(requestId: id, pcm16: pcm16, listener: listener)
-                outcome = .finished(cancelled: result.cancelled)
+                outcome = .finished(cancelled: result.cancelled, hasReply: !result.reply.isEmpty)
             } catch {
                 outcome = .failed(plainDetail(error))
             }
@@ -166,8 +166,9 @@ final class ReplyPlayer: NSObject, ReplySink, AVAudioPlayerDelegate, @unchecked 
     var onPlaying: ((Bool) -> Void)?
     private let state = NSLock()
     private var audible = false
-    /// A reply is sounding (any thread).
-    var playing: Bool { state.withLock { audible } }
+    private var pending = 0
+    /// A reply is sounding or has a clip queued for the main thread.
+    var playing: Bool { state.withLock { audible || pending > 0 } }
 
     init(silent: Bool) { self.silent = silent }
 
@@ -177,11 +178,18 @@ final class ReplyPlayer: NSObject, ReplySink, AVAudioPlayerDelegate, @unchecked 
     }
 
     func play(clip: UInt32, mime: String, audio: Data) {
+        state.withLock { pending += 1 }
         DispatchQueue.main.async { [self] in
             clipsReceived += 1
-            guard !silent else { return }
-            queue.append(audio)
-            if player == nil { next() }
+            if !silent {
+                queue.append(audio)
+                if player == nil { next() }
+            }
+            let drained = state.withLock { () -> Bool in
+                pending -= 1
+                return pending == 0 && !audible
+            }
+            if drained { onPlaying?(false) }
         }
     }
 
