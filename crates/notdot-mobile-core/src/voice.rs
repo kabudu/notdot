@@ -53,9 +53,10 @@ struct Capture {
     state: CaptureState,
     max_samples: usize,
     end_pause_ms: u32,
+    min_speech_ms: u32,
 }
 impl Capture {
-    fn new(max_samples: usize, end_pause_ms: u32) -> Self {
+    fn new(max_samples: usize, end_pause_ms: u32, min_speech_ms: u32) -> Self {
         Self {
             gate: VoiceGate::default(),
             rate: 0,
@@ -70,6 +71,7 @@ impl Capture {
             state: CaptureState::Waiting,
             max_samples,
             end_pause_ms,
+            min_speech_ms,
         }
     }
     /// Resample float audio at `rate` to 16 kHz PCM16 (linear; speech only
@@ -141,7 +143,7 @@ impl Capture {
                     self.silence += packet.len();
                 }
                 if Self::ms(self.silence) >= self.end_pause_ms {
-                    self.state = if Self::ms(self.speech) >= MIN_SPEECH_MS {
+                    self.state = if Self::ms(self.speech) >= self.min_speech_ms {
                         // Keep a little of the pause, not all of it.
                         let trim = self.silence.saturating_sub((REQUEST_RATE / 5) as usize);
                         self.pcm.truncate(self.pcm.len() - trim.min(self.pcm.len()));
@@ -173,6 +175,7 @@ impl RequestCapture {
         std::sync::Arc::new(Self(Mutex::new(Capture::new(
             (REQUEST_RATE * MAX_REQUEST_SECONDS) as usize,
             END_PAUSE_MS,
+            MIN_SPEECH_MS,
         ))))
     }
 
@@ -180,7 +183,8 @@ impl RequestCapture {
     pub fn interruption() -> std::sync::Arc<Self> {
         std::sync::Arc::new(Self(Mutex::new(Capture::new(
             4 * REQUEST_RATE as usize,
-            500,
+            360,
+            100,
         ))))
     }
 
@@ -239,7 +243,7 @@ impl RequestCapture {
     /// Keep enough trailing silence private to allow the final trim.
     pub fn streamable_pcm(&self, offset: u32) -> Vec<u8> {
         let c = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if Capture::ms(c.speech) < MIN_SPEECH_MS || !offset.is_multiple_of(2) {
+        if Capture::ms(c.speech) < c.min_speech_ms || !offset.is_multiple_of(2) {
             return Vec::new();
         }
         let trim = if c.state == CaptureState::Speaking {
@@ -255,6 +259,12 @@ impl RequestCapture {
             .iter()
             .flat_map(|s| s.to_le_bytes())
             .collect()
+    }
+
+    /// Time actually classified as speech in the current candidate.
+    pub fn voiced_ms(&self) -> u32 {
+        let capture = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        Capture::ms(capture.speech)
     }
 
     /// Duration since the last frame classified as speech in this capture.
@@ -276,7 +286,12 @@ impl RequestCapture {
         } else {
             Vec::new()
         };
-        *c = Capture::new(c.max_samples, c.end_pause_ms);
+        let gate = std::mem::take(&mut c.gate);
+        *c = Capture::new(c.max_samples, c.end_pause_ms, c.min_speech_ms);
+        if c.min_speech_ms != MIN_SPEECH_MS {
+            // Preserve the echo/noise estimate across probes within the same reply.
+            c.gate = gate;
+        }
         out
     }
 }
@@ -334,6 +349,18 @@ pub(crate) mod tests {
             CaptureState::NoSpeech
         );
         assert!(c.take_pcm16().is_empty());
+    }
+
+    #[test]
+    fn a_short_interruption_is_kept_but_a_click_is_ignored() {
+        let capture = RequestCapture::interruption();
+        feed(&capture, &tone(300, 20.0));
+        feed(&capture, &tone(60, 6000.0));
+        assert_eq!(feed(&capture, &tone(400, 20.0)), CaptureState::Waiting);
+        feed(&capture, &tone(140, 6000.0));
+        assert_eq!(feed(&capture, &tone(340, 20.0)), CaptureState::Speaking);
+        assert_eq!(feed(&capture, &tone(20, 20.0)), CaptureState::Done);
+        assert!(!capture.take_pcm16().is_empty());
     }
 
     #[test]

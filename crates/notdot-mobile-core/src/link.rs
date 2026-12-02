@@ -602,16 +602,8 @@ impl PhoneLink {
                 .len()
                 .min(notdot_link::voice::MAX_INTERRUPT_REPLY_BYTES),
         );
-        let audio = pcm16
-            .chunks_exact(4)
-            .map(|samples| {
-                let a = i32::from(i16::from_le_bytes([samples[0], samples[1]]));
-                let b = i32::from(i16::from_le_bytes([samples[2], samples[3]]));
-                ((a + b) / 512) as i8 as u8
-            })
-            .collect();
         let op = Op::ProbeInterruption {
-            audio,
+            audio: interruption_audio(&pcm16),
             reply: reply[..end].chars().filter(|c| !c.is_control()).collect(),
             sha256: Sha256::digest(&pcm16).into(),
         };
@@ -636,6 +628,25 @@ impl PhoneLink {
         self.receive_voice_turn(request_id, pcm16, listener, None, true)
             .await
     }
+}
+
+/// Boost quiet captures before the existing 8-bit wire quantisation. Echo
+/// cancellation frequently leaves speech too quiet to survive the conversion.
+fn interruption_audio(pcm16: &[u8]) -> Vec<u8> {
+    let samples = || {
+        pcm16
+            .chunks_exact(2)
+            .map(|bytes| i32::from(i16::from_le_bytes([bytes[0], bytes[1]])))
+    };
+    let peak = samples().map(i32::abs).max().unwrap_or(0);
+    let gain = (8192 / peak.max(1)).clamp(1, 16);
+    let mut samples = samples();
+    std::iter::from_fn(|| {
+        let a = samples.next()?;
+        let b = samples.next()?;
+        Some(((a + b) * gain / 512) as i8 as u8)
+    })
+    .collect()
 }
 
 impl PhoneLink {
@@ -2212,6 +2223,16 @@ mod tests {
         .await;
     }
 
+    #[test]
+    fn quiet_interruption_audio_survives_quantisation_without_clipping_loud_audio() {
+        let pcm = |sample: i16| [sample.to_le_bytes(), sample.to_le_bytes()].concat();
+        assert_eq!(interruption_audio(&pcm(0)), [0]);
+        assert_eq!(interruption_audio(&pcm(180)), [11]);
+        assert_eq!(interruption_audio(&pcm(-180)), [(-11_i8) as u8]);
+        assert_eq!(interruption_audio(&pcm(i16::MAX)), [127]);
+        assert_eq!(interruption_audio(&pcm(i16::MIN)), [128]);
+    }
+
     #[cfg(feature = "wake")]
     #[tokio::test(flavor = "multi_thread")]
     async fn spoken_interruptions_ignore_echo_stop_and_replace_without_a_second_transcript() {
@@ -2260,7 +2281,7 @@ mod tests {
                 );
             }
             assert!(!turn.is_finished());
-            backend.set_interruption("Please stop");
+            backend.set_interruption("Stop. Stop.");
             assert_eq!(
                 phone
                     .probe_voice_interruption(

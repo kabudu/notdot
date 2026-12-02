@@ -60,7 +60,8 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
     if matches!(
         heard.join(" ").as_str(),
         "stop" | "please stop" | "stop talking" | "that's all" | "thats all" | "that is all"
-    ) {
+    ) || (heard.len() <= 3 && heard.iter().all(|word| word == "stop"))
+    {
         if heard.iter().any(|word| word == "stop") && spoken.iter().any(|word| word == "stop") {
             return Interruption::Ignore;
         }

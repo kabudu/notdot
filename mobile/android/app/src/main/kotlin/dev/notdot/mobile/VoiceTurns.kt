@@ -111,8 +111,15 @@ class PhoneLinkClient(private val link: () -> PhoneLink?) : VoiceTurnClient {
         )
         return outcome.getOrThrow()
     }
-    override suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String) =
-        current().probeVoiceInterruption(id, pcm, reply)
+    override suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String): SpokenInterruption {
+        val started = android.os.SystemClock.elapsedRealtime()
+        val decision = current().probeVoiceInterruption(id, pcm, reply)
+        if (BuildConfig.DEBUG) {
+            val elapsed = android.os.SystemClock.elapsedRealtime() - started
+            android.util.Log.i("notdot.turn", "interruption_probe_ms=$elapsed decision=$decision")
+        }
+        return decision
+    }
 
     override suspend fun replace(previous: String, id: String, pcm: ByteArray, listener: VoiceReplyListener) =
         current().replaceVoice(previous, id, pcm, listener)

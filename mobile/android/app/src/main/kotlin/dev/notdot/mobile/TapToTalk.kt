@@ -125,6 +125,7 @@ object TalkPath {
     private var tap: TapToTalk? = null
     private var playing = false
     private var turns: VoiceTurns? = null
+    private var replyPlayer: ReplyPlayer? = null
     @Volatile private var interruptionEnabled = false
     @Volatile private var interruption: AtomicBoolean? = null
     private val probing = AtomicBoolean(false)
@@ -138,10 +139,14 @@ object TalkPath {
 
     private fun updateInterruption() {
         if (!interruptionEnabled || !playing) {
-            interruption?.set(false)
+            interruption?.let { recording ->
+                recording.set(false)
+                replyPlayer?.resumeAfterInterruption(recording)
+            }
             return
         }
         val controller = turns ?: return
+        val player = replyPlayer ?: return
         if (interruption != null) return
         val recording = AtomicBoolean(true)
         val epoch = interruptionEpoch
@@ -165,13 +170,22 @@ object TalkPath {
                                         try {
                                             controller.interrupt(pcm) { interruptionEnabled && interruptionEpoch == epoch }
                                         } finally {
+                                            player.resumeAfterInterruption(recording)
                                             probing.set(false)
                                             main.post { armFollowUp() }
                                         }
                                     }
                                 }
-                                CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> { capture.takePcm16() }
-                                else -> Unit
+                                CaptureState.SPEAKING -> {
+                                    if (recording.get() && capture.voicedMs() >= 100u) {
+                                        player.holdForInterruption(recording)
+                                    }
+                                }
+                                CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> {
+                                    capture.takePcm16()
+                                    player.resumeAfterInterruption(recording)
+                                }
+                                CaptureState.WAITING -> player.resumeAfterInterruption(recording)
                             }
                         }
                     }
@@ -179,8 +193,10 @@ object TalkPath {
                     mic.close()
                 }
             } finally {
+                if (!probing.get()) player.resumeAfterInterruption(recording)
                 main.post {
                     if (interruption === recording) interruption = null
+                    if (!recording.get() && playing) updateInterruption()
                     armFollowUp()
                 }
             }
@@ -282,6 +298,7 @@ object TalkPath {
                 }
             }
         }
+        replyPlayer = player
         this.turns = turns
         TapToTalk(turns, { microphone() }, { player.playing }, { state ->
             _state.value = state
