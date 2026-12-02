@@ -5,6 +5,7 @@ import android.opengl.GLES20
 import android.content.Intent
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import kotlinx.coroutines.runBlocking
@@ -43,6 +44,55 @@ class DeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().context
 
     private fun asset(path: String) = context.assets.open(path).use { it.readBytes() }
+
+    @Test
+    @Suppress("DEPRECATION") // Boolean checked state is also available before API 36.
+    fun settingsSwitchesHaveNamesAndExposeTheirCheckedState() = runBlocking<Unit> {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val automation = instrumentation.uiAutomation
+        val activity = instrumentation.startActivitySync(
+            Intent(instrumentation.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+        )
+        suspend fun find(label: String, match: (AccessibilityNodeInfo) -> Boolean): AccessibilityNodeInfo {
+            fun walk(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                if (match(node)) return node
+                for (index in 0 until node.childCount) {
+                    node.getChild(index)?.let { walk(it)?.let { found -> return found } }
+                }
+                return null
+            }
+            val found = withTimeoutOrNull(5_000) {
+                while (true) {
+                    automation.rootInActiveWindow?.let { walk(it)?.let { found -> return@withTimeoutOrNull found } }
+                    delay(50)
+                }
+                @Suppress("UNREACHABLE_CODE") null
+            }
+            return requireNotNull(found) { "Could not find $label in the accessibility tree" }
+        }
+        fun named(node: AccessibilityNodeInfo, name: String): Boolean =
+            node.contentDescription?.toString() == name || node.text?.toString() == name
+
+        try {
+            val settings = find("Settings tab") { named(it, "Settings") }
+            val button = generateSequence(settings) { it.parent }.first { it.isClickable }
+            assertTrue(button.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+            for (label in listOf("Interrupt replies by voice", "Reduce orb motion")) {
+                val control = find(label) { it.isCheckable && named(it, label) }
+                assertTrue("Missing the switch's spoken role",
+                    !AccessibilityNodeInfoCompat.wrap(control).roleDescription.isNullOrBlank()
+                        || control.className == "android.widget.Switch")
+                assertTrue(control.isEnabled && control.isClickable && control.isFocusable)
+                val initial = control.isChecked
+                assertTrue(control.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                val toggled = find("$label after tapping") { it.isCheckable && named(it, label) && it.isChecked != initial }
+                assertTrue(toggled.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+                find("$label after restoring") { it.isCheckable && named(it, label) && it.isChecked == initial }
+            }
+        } finally {
+            instrumentation.runOnMainSync { activity.finish() }
+        }
+    }
 
     @Test
     fun replyPlayerLetsEachClipDrainBeforeItAdvancesAndBecomesIdle() {
@@ -201,7 +251,7 @@ class DeviceTest {
                             val root = automation.rootInActiveWindow
                             if (root?.packageName == instrumentation.targetContext.packageName) {
                                 val items = nodes(root).toList()
-                                found = items.firstOrNull { it.text?.toString() == label }
+                                found = items.firstOrNull { it.text?.toString() == label || it.contentDescription?.toString() == label }
                                 visible = items.mapNotNull { it.text?.toString() }
                             }
                             if (found == null) delay(150)

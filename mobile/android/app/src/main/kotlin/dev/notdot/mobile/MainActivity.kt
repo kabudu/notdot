@@ -53,6 +53,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -384,27 +386,11 @@ private fun MobileSettings(
     Text("Voice and wake", style = MaterialTheme.typography.titleMedium)
     Text("Change the reply voice in Settings on your linked computer.")
     Text("Hands-free is in beta. Start it on the Talk tab, then say “${NotdotState.wakePhrase}”. A notification lets you stop it in the background.")
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = interruptReplies, role = Role.Switch, onValueChange = setInterruptReplies),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("Interrupt replies by voice", Modifier.weight(1f))
-        Switch(checked = interruptReplies, onCheckedChange = null)
-    }
+    SettingsSwitch("Interrupt replies by voice", interruptReplies, setInterruptReplies)
     Text("While a reply is playing on the Talk screen, say “Stop” or start a correction with “Actually…”.")
     HorizontalDivider()
     Text("Appearance", style = MaterialTheme.typography.titleMedium)
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = reduceMotion, role = Role.Switch, onValueChange = setReduceMotion),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text("Reduce orb motion", Modifier.weight(1f))
-        Switch(checked = reduceMotion, onCheckedChange = null)
-    }
+    SettingsSwitch("Reduce orb motion", reduceMotion, setReduceMotion)
     HorizontalDivider()
     Text("Permissions", style = MaterialTheme.typography.titleMedium)
     OutlinedButton(permissions, Modifier.heightIn(min = 48.dp)) { Text("App permissions") }
@@ -413,6 +399,20 @@ private fun MobileSettings(
             { context.startActivity(android.content.Intent(context, PersonalWakeActivity::class.java)) },
             Modifier.heightIn(min = 48.dp),
         ) { Text("Personal wake phrase (experiment)") }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .clearAndSetSemantics { contentDescription = label },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = null)
     }
 }
 
