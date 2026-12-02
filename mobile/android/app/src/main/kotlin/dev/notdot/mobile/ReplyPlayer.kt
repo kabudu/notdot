@@ -3,6 +3,9 @@ package dev.notdot.mobile
 import android.media.AudioAttributes
 import android.media.MediaDataSource
 import android.media.MediaPlayer
+import android.os.Handler
+import android.os.Looper
+import android.util.Log
 
 /**
  * Plays reply clips one after another from memory (nothing is written to
@@ -18,8 +21,12 @@ class ReplyPlayer(
 
     /** A reply is sounding (or queued to). */
     val playing: Boolean get() = synchronized(this) { audible }
-    private val queue = ArrayDeque<ByteArray>()
+    private data class Clip(val index: UInt, val audio: ByteArray)
+
+    private val queue = ArrayDeque<Clip>()
+    private val main = Handler(Looper.getMainLooper())
     private var player: MediaPlayer? = null
+    private var finishPlayback: Runnable? = null
     @Volatile var clipsReceived = 0
         private set
 
@@ -27,12 +34,14 @@ class ReplyPlayer(
     override fun play(clip: UInt, mime: String, audio: ByteArray) {
         clipsReceived++
         if (NotdotState.silent) return
-        queue.addLast(audio)
+        queue.addLast(Clip(clip, audio))
         if (player == null) next()
     }
 
     @Synchronized
     override fun stopAll() {
+        finishPlayback?.let(main::removeCallbacks)
+        finishPlayback = null
         queue.clear()
         player?.run { runCatching { stop() }; release() }
         player = null
@@ -49,7 +58,7 @@ class ReplyPlayer(
     private fun next() {
         player?.release()
         player = null
-        val audio = queue.removeFirstOrNull() ?: return sounding(false)
+        val clip = queue.removeFirstOrNull() ?: return sounding(false)
         sounding(true)
         val p = MediaPlayer()
         player = p
@@ -60,18 +69,54 @@ class ReplyPlayer(
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )
-            p.setDataSource(BytesSource(audio))
-            p.setOnCompletionListener { synchronized(this) { if (player === p) next() } }
-            p.setOnErrorListener { _, _, _ -> synchronized(this) { if (player === p) next() }; true }
+            p.setDataSource(BytesSource(clip.audio))
+            p.setOnCompletionListener { complete(p, clip.index) }
+            p.setOnErrorListener { _, what, extra ->
+                synchronized(this) {
+                    if (player === p) {
+                        Log.w("notdot.turn", "reply_clip_error index=${clip.index} code=$what detail=$extra")
+                        finishPlayback?.let(main::removeCallbacks)
+                        finishPlayback = null
+                        next()
+                    }
+                }
+                true
+            }
             p.prepare()
             p.start()
+            if (BuildConfig.DEBUG) {
+                val duration = runCatching { p.duration }.getOrDefault(-1)
+                Log.i("notdot.turn", "reply_clip_start index=${clip.index} duration_ms=$duration")
+            }
             onPlaybackStarted()
         } catch (_: Exception) {
-            // A clip that can't play is skipped, not fatal to the reply.
+            Log.w("notdot.turn", "reply_clip_prepare_failed index=${clip.index}")
             p.release()
             player = null
             next()
         }
+    }
+
+    @Synchronized
+    private fun complete(completed: MediaPlayer, index: UInt) {
+        if (player !== completed || finishPlayback != null) return
+        // The media callback can run before the device output buffer is
+        // empty. Releasing here can flush the end of a spoken word.
+        val drain = Runnable {
+            synchronized(this) {
+                if (player === completed) {
+                    finishPlayback = null
+                    if (BuildConfig.DEBUG) Log.i("notdot.turn", "reply_clip_drained index=$index")
+                    next()
+                }
+            }
+        }
+        finishPlayback = drain
+        main.postDelayed(drain, OUTPUT_DRAIN_MS)
+    }
+
+    companion object {
+        private const val OUTPUT_DRAIN_MS = 400L
     }
 
     private class BytesSource(private val bytes: ByteArray) : MediaDataSource() {

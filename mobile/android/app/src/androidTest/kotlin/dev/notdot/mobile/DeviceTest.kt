@@ -3,6 +3,7 @@ package dev.notdot.mobile
 import android.opengl.EGL14
 import android.opengl.GLES20
 import android.content.Intent
+import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -32,6 +33,8 @@ import uniffi.notdot_mobile_core.newRequestId
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.zip.Inflater
 import kotlin.math.abs
 
@@ -40,6 +43,35 @@ class DeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().context
 
     private fun asset(path: String) = context.assets.open(path).use { it.readBytes() }
+
+    @Test
+    fun replyPlayerLetsEachClipDrainBeforeItAdvancesAndBecomesIdle() {
+        val sampleRate = 16_000
+        val sampleBytes = sampleRate * 2 / 10 // 100 ms of PCM16 silence
+        val wav = ByteBuffer.allocate(44 + sampleBytes).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + sampleBytes).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2)
+            putShort(2).putShort(16).put("data".toByteArray()).putInt(sampleBytes)
+        }.array()
+        val started = mutableListOf<Long>()
+        val drained = CountDownLatch(1)
+        val player = ReplyPlayer(
+            onPlaybackStarted = { started.add(SystemClock.elapsedRealtime()) },
+            onPlaying = { if (!it) drained.countDown() },
+        )
+        try {
+            player.play(0u, "audio/wav", wav)
+            player.play(1u, "audio/wav", wav)
+            assertTrue(player.playing)
+            assertTrue("The clips did not finish", drained.await(8, TimeUnit.SECONDS))
+            assertEquals(2, started.size)
+            assertTrue("The next clip started during the drain window", started[1] - started[0] >= 400)
+            assertTrue("The final clip became idle too early", SystemClock.elapsedRealtime() - started[1] >= 400)
+            assertFalse(player.playing)
+        } finally {
+            player.stopAll()
+        }
+    }
 
     private fun inflate(bytes: ByteArray, size: Int): ByteArray {
         val inflater = Inflater(true)
