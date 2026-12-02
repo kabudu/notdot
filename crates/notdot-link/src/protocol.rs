@@ -51,6 +51,7 @@ pub enum Op {
         text: String,
     },
     ListNotes {},
+    ReadPhoneHistory {},
     ReadSettings {},
     ReadTaskStatus {},
     /// Check a short utterance heard over a reply before replacing it.

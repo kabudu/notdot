@@ -44,6 +44,13 @@ pub struct PhoneTaskStatus {
     pub detail: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneHistoryTurn {
+    pub heard: String,
+    pub reply: String,
+    pub truncated: bool,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
 pub enum SpokenInterruption {
     Ignore,
@@ -146,6 +153,7 @@ fn net_for(desktop: &PairedDesktop, direct: bool) -> Result<NetConfig, MobileErr
 #[derive(uniffi::Object)]
 pub struct PhoneLink {
     state: Arc<Mutex<State>>,
+    connecting: Mutex<()>,
 }
 
 #[uniffi::export(async_runtime = "tokio")]
@@ -310,6 +318,11 @@ impl PhoneLink {
     /// Connect to the paired desktop. `relay_only` drops direct paths, to
     /// prove the relay route (and to model a phone off the home network).
     pub async fn connect(&self, relay_only: bool) -> Result<LinkRoute, MobileError> {
+        let _connecting = self.connecting.lock().await;
+        self.connect_serially(relay_only).await
+    }
+
+    async fn connect_serially(&self, relay_only: bool) -> Result<LinkRoute, MobileError> {
         let (qr, current, secret) = {
             let state = self.state.lock().await;
             let qr = state
@@ -348,8 +361,13 @@ impl PhoneLink {
             }
         };
         let route = route(&link);
+        let connection_id = link.connection_id();
         let (old_phone, old_link) = {
             let mut state = self.state.lock().await;
+            if state.paired.as_ref() != Some(&qr) {
+                link.close();
+                return Err(offline());
+            }
             let old_phone = if fresh {
                 state.phone.replace((phone, relay_only))
             } else {
@@ -357,7 +375,7 @@ impl PhoneLink {
             };
             (old_phone, state.link.replace(link))
         };
-        if let Some(link) = old_link {
+        if let Some(link) = old_link.filter(|link| link.connection_id() != connection_id) {
             link.close();
         }
         if let Some((old, _)) = old_phone {
@@ -368,8 +386,8 @@ impl PhoneLink {
 
     pub async fn route(&self) -> LinkRoute {
         match &self.state.lock().await.link {
-            Some(link) => route(link),
-            None => LinkRoute::Disconnected,
+            Some(link) if !link.is_closed() => route(link),
+            _ => LinkRoute::Disconnected,
         }
     }
 
@@ -384,7 +402,7 @@ impl PhoneLink {
     }
 
     pub async fn list_notes(&self) -> Result<Vec<String>, MobileError> {
-        match self.call(RequestId::random(), Op::ListNotes {}).await? {
+        match self.read_with_reconnect(Op::ListNotes {}).await? {
             ServerFrame::Done { result, .. } => Ok(result["notes"]
                 .as_array()
                 .map(|notes| {
@@ -398,30 +416,28 @@ impl PhoneLink {
         }
     }
 
+    /// Completed conversations started on this paired phone, newest first.
+    pub async fn read_phone_history(&self) -> Result<Vec<PhoneHistoryTurn>, MobileError> {
+        match self.read_with_reconnect(Op::ReadPhoneHistory {}).await? {
+            ServerFrame::Done { result, .. } => Ok(result["turns"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|turn| {
+                    Some(PhoneHistoryTurn {
+                        heard: turn["heard"].as_str()?.to_owned(),
+                        reply: turn["reply"].as_str()?.to_owned(),
+                        truncated: turn["truncated"].as_bool().unwrap_or(false),
+                    })
+                })
+                .collect()),
+            frame => Err(refused(frame)),
+        }
+    }
+
     /// Read the desktop's task summary for this phone's paired profile.
     pub async fn read_task_status(&self) -> Result<PhoneTaskStatus, MobileError> {
-        let snapshot = tokio::time::timeout(VOICE_CONNECT_WAIT, async {
-            let read = || self.call(RequestId::random(), Op::ReadTaskStatus {});
-            match read().await {
-                Err(MobileError::Offline { .. }) => {
-                    let relay_only = {
-                        let state = self.state.lock().await;
-                        if state.paired.is_none() {
-                            return Err(offline());
-                        }
-                        state
-                            .phone
-                            .as_ref()
-                            .is_some_and(|(_, relay_only)| *relay_only)
-                    };
-                    self.connect(relay_only).await?;
-                    read().await
-                }
-                result => result,
-            }
-        })
-        .await
-        .map_err(|_| offline())??;
+        let snapshot = self.read_with_reconnect(Op::ReadTaskStatus {}).await?;
         match snapshot {
             ServerFrame::Done { result, .. } => {
                 use crate::orb::OrbTask;
@@ -862,7 +878,59 @@ impl PhoneLink {
                 link: None,
                 cancels: Default::default(),
             })),
+            connecting: Mutex::new(()),
         })
+    }
+
+    async fn read_with_reconnect(&self, op: Op) -> Result<ServerFrame, MobileError> {
+        use std::time::Duration;
+        use tokio::time::timeout;
+
+        let began_on = self
+            .state
+            .lock()
+            .await
+            .link
+            .as_ref()
+            .map(Link::connection_id);
+        let read = || {
+            timeout(
+                VOICE_CONNECT_WAIT,
+                self.call(RequestId::random(), op.clone()),
+            )
+        };
+        match read().await {
+            Ok(Err(MobileError::Offline { .. })) | Err(_) => {}
+            Ok(result) => return result,
+        }
+        // Let one reader recover the connection while the others reuse it.
+        timeout(Duration::from_secs(10), async {
+            let _connecting = self.connecting.lock().await;
+            let (current, relay_only) = {
+                let state = self.state.lock().await;
+                if state.paired.is_none() {
+                    return Err(offline());
+                }
+                (
+                    state
+                        .link
+                        .as_ref()
+                        .filter(|link| !link.is_closed())
+                        .map(Link::connection_id),
+                    state
+                        .phone
+                        .as_ref()
+                        .is_some_and(|(_, relay_only)| *relay_only),
+                )
+            };
+            if current.is_none() || current == began_on {
+                self.connect_serially(relay_only).await?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|_| offline())??;
+        read().await.map_err(|_| offline())?
     }
 
     async fn call(&self, id: RequestId, op: Op) -> Result<ServerFrame, MobileError> {
@@ -2402,6 +2470,16 @@ mod tests {
             assert_eq!(result.heard, correction);
             assert!(!result.cancelled);
             assert_eq!(backend.voice_turns(), 3);
+            phone.disconnect().await;
+            let (history, notes) = tokio::join!(phone.read_phone_history(), phone.list_notes());
+            assert!(notes.unwrap().is_empty());
+            let history = history.unwrap();
+            assert_eq!(history.len(), 1, "cancelled replies are excluded");
+            assert_eq!(history[0].heard, correction);
+            let member = PhoneLink::new();
+            pair(&desktop, &member, "member").await;
+            assert!(member.read_phone_history().await.unwrap().is_empty());
+            member.disconnect().await;
             phone.disconnect().await;
             desktop.close().await;
         })

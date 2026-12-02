@@ -4,11 +4,17 @@ Status: **private prototype on a draft branch.** Native SwiftUI (iOS) and Jetpac
 
 The conversation is voice-only. Text fields exist only for setup (pairing). There is no chat composer.
 
-Use the bottom tabs to switch between **Talk** and **Settings**. On a new
+Use the bottom tabs to switch between **Talk**, **History**, **Notes** and **Settings**. On a new
 phone, choose **Link this phone** on Talk to scan the computer’s pairing QR
 code. After setup, manage the connection under **Settings → Linked computer**.
 Settings also explains hands-free wake, links to app permissions, and offers
 reduced orb motion. Change the reply voice on your linked computer.
+
+**History** shows recent completed exchanges from this phone. **Notes** shows
+the notes and lists for the person this phone was linked to. To create or
+edit a note, use Talk. Both screens read from the linked computer and clear
+when the phone is removed. A pill on Talk, History and Notes shows whether
+the computer is online, reconnecting or offline.
 
 For access away from home, [run a relay on your own server](../deploy/relay/SELF-HOST.md).
 Set it up once on the desktop. Pair on the same Wi-Fi to give your phone

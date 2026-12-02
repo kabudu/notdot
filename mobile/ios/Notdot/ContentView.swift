@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// way to speak to the computer); hands-free wake is an opt-in experiment.
 /// There is no conversation text field; text appears only in setup (pairing).
 struct ContentView: View {
-    private enum Tab { case talk, settings }
+    private enum Tab { case talk, history, notes, settings }
 
     @ObservedObject var link: LinkModel
     @EnvironmentObject private var model: AppModel
@@ -31,15 +31,40 @@ struct ContentView: View {
             talkScreen
                 .tabItem { Label("Talk", systemImage: "mic") }
                 .tag(Tab.talk)
+            PhoneLibrary(
+                title: "History", subtitle: "Completed conversations from this phone.",
+                empty: "No conversations yet.", paired: link.paired,
+                status: link.computerStatus, linkPhone: { showingLink = true }, read: link.readHistory
+            ) { turn in
+                LibraryCard(title: "You", text: turn.heard)
+                LibraryCard(title: "notdot", text: turn.reply + (turn.truncated ? "…" : ""))
+            }
+            .tabItem { Label("History", systemImage: "clock") }
+            .tag(Tab.history)
+            PhoneLibrary(
+                title: "Notes", subtitle: "Your notes and lists from your computer.",
+                empty: "No notes or lists yet.", paired: link.paired,
+                status: link.computerStatus, linkPhone: { showingLink = true }, read: link.readNotes
+            ) { note in
+                let lines = note.components(separatedBy: "\n")
+                if lines.count >= 2, !lines[1].isEmpty, lines[1].allSatisfy({ $0 == "=" }) {
+                    LibraryCard(title: lines[0], text: lines.dropFirst(2).joined(separator: "\n")
+                        .trimmingCharacters(in: .whitespacesAndNewlines))
+                } else {
+                    LibraryCard(title: "Note", text: note)
+                }
+            }
+            .tabItem { Label("Notes", systemImage: "note.text") }
+            .tag(Tab.notes)
             settingsScreen
                 .tabItem { Label("Settings", systemImage: "slider.horizontal.3") }
                 .tag(Tab.settings)
         }
         .onChange(of: tab) { _, selected in
-            if selected == .settings { model.leaveConversation() }
+            if selected != .talk { model.leaveConversation() }
         }
         .onChange(of: link.paired) { _, paired in
-            if paired && tab == .talk { showingLink = false }
+            if paired && tab != .settings { showingLink = false }
         }
         .sheet(isPresented: $showingLink) { PairingView(link: link) }
         .task(id: allowInterruption) { model.setReplyInterruption(allowInterruption) }
@@ -60,6 +85,8 @@ struct ContentView: View {
             GeometryReader { geometry in
                 ScrollView {
                     VStack(spacing: 16) {
+                        ConnectionPill(status: link.computerStatus)
+                            .environment(\.colorScheme, .dark)
                         OrbView(state: taskOrb)
                             .frame(maxWidth: .infinity)
                             .frame(height: min(320, max(140, geometry.size.height * 0.44)))
@@ -150,6 +177,7 @@ struct ContentView: View {
     private var taskOrb: OrbState {
         var orb = model.orb
         orb.reducedMotion = reduceMotion || systemReduceMotion
+        orb.offline = link.computerStatus != .online
         if showTask, let taskStatus { orb.task = taskStatus.task }
         return orb
     }
@@ -165,6 +193,99 @@ struct ContentView: View {
         case .idle: model.conversation ? "End conversation" : "Tap to talk"
         case .listening: "Listening · tap to stop"
         case .replying: "Stop"
+        }
+    }
+}
+
+private struct ConnectionPill: View {
+    let status: ComputerStatus
+
+    private var tint: Color {
+        switch status {
+        case .online: .green
+        case .reconnecting: .orange
+        case .removed: .red
+        default: .secondary
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Circle().fill(tint).frame(width: 7, height: 7).accessibilityHidden(true)
+            Text(status.rawValue).font(.subheadline.weight(.medium))
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(tint.opacity(0.16), in: Capsule())
+    }
+}
+
+private struct LibraryCard: View {
+    let title: String
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.headline).accessibilityAddTraits(.isHeader)
+            if !text.isEmpty { Text(text).font(.body).textSelection(.enabled) }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+private struct PhoneLibrary<Item, Card: View>: View {
+    let title: String
+    let subtitle: String
+    let empty: String
+    let paired: Bool
+    let status: ComputerStatus
+    let linkPhone: () -> Void
+    let read: () async throws -> [Item]
+    @ViewBuilder let item: (Item) -> Card
+    @State private var entries: [Item]?
+    @State private var failed = false
+    @State private var refresh = 0
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    ConnectionPill(status: status)
+                    Text(subtitle).foregroundStyle(.secondary)
+                    if !paired {
+                        Button("Link this phone", action: linkPhone).frame(minHeight: 44)
+                    } else if failed {
+                        Text("Couldn't load \(title.lowercased()). Try again when your computer is reachable.")
+                        Button("Try again") { refresh += 1 }.frame(minHeight: 44)
+                    } else if let entries {
+                        if entries.isEmpty { Text(empty) }
+                        Button("Refresh") { refresh += 1 }.frame(minHeight: 44)
+                        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in item(entry) }
+                    } else {
+                        ProgressView("Loading…")
+                    }
+                }
+                .padding()
+                .frame(maxWidth: 600)
+                .frame(maxWidth: .infinity)
+            }
+            .navigationTitle(title)
+            .task(id: "\(paired)-\(scenePhase == .active)-\(refresh)") {
+                entries = nil
+                failed = false
+                guard paired && scenePhase == .active else { return }
+                do {
+                    let value = try await read()
+                    if !Task.isCancelled { entries = value }
+                } catch {
+                    if !Task.isCancelled { failed = true }
+                }
+            }
         }
     }
 }

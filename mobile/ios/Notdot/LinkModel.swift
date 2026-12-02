@@ -1,5 +1,13 @@
 import Foundation
 
+enum ComputerStatus: String {
+    case notLinked = "Computer not linked"
+    case reconnecting = "Reconnecting"
+    case online = "Computer online"
+    case offline = "Computer offline"
+    case removed = "This phone was removed"
+}
+
 /// Pairing and the encrypted link to the computer (via the Rust core).
 /// The phone's identity and the paired computer are kept in the Keychain
 /// (see IdentityStore), so a restarted app reconnects without pairing.
@@ -9,6 +17,7 @@ final class LinkModel: ObservableObject {
     @Published private(set) var code: String?
     @Published private(set) var message = "Not linked"
     @Published private(set) var route: LinkRoute = .disconnected
+    @Published private(set) var computerStatus: ComputerStatus = .notLinked
     @Published private(set) var notes: [String] = []
     /// Sensitive actions (set up, confirm, results); created once.
     private(set) var sensitive: SensitiveActionsModel!
@@ -24,7 +33,10 @@ final class LinkModel: ObservableObject {
            let restored = try? PhoneLink.restore(identity: identity, paired: record) {
             link = restored
             paired = record != nil
-            if paired { message = "Linked; not connected" }
+            if paired {
+                message = "Linked; not connected"
+                computerStatus = .reconnecting
+            }
         } else {
             link = PhoneLink()
         }
@@ -48,7 +60,7 @@ final class LinkModel: ObservableObject {
                 try store.savePairedRecord(await link.pairedRecord())
                 paired = true
                 message = "Linked"
-                route = try await link.connect(relayOnly: false)
+                await reconnect(relayOnly: false)
             case .denied:
                 message = "Pairing was declined on your computer. Scan a new QR code to try again."
             case .rejected(let reason):
@@ -78,6 +90,7 @@ final class LinkModel: ObservableObject {
         paired = false
         code = nil
         route = .disconnected
+        computerStatus = .removed
         notes = []
         message = detail
     }
@@ -86,24 +99,71 @@ final class LinkModel: ObservableObject {
     var current: PhoneLink { link }
 
     func reconnect(relayOnly: Bool) async {
-        do { route = try await link.connect(relayOnly: relayOnly) } catch { report(error) }
+        do {
+            _ = try await readComputer { try await $0.connect(relayOnly: relayOnly) }
+        } catch { report(error) }
     }
 
     func taskStatus() async -> PhoneTaskStatus? {
-        let current = link
-        do {
-            let status = try await current.readTaskStatus()
-            return link === current ? status : nil
-        } catch let MobileError.Unpaired(detail) {
-            if link === current { forget(detail) }
-            return nil
-        } catch {
-            return nil
-        }
+        try? await readComputer { try await $0.readTaskStatus() }
+    }
+
+    func readHistory() async throws -> [PhoneHistoryTurn] {
+        try await readComputer { try await $0.readPhoneHistory() }
+    }
+
+    func readNotes() async throws -> [String] {
+        try await readComputer { try await $0.listNotes() }
     }
 
     func refreshNotes() async {
-        do { notes = try await link.listNotes() } catch { report(error) }
+        do { notes = try await readNotes() } catch { report(error) }
+    }
+
+    func voice(_ ui: VoiceUi) {
+        guard paired else { return }
+        switch ui {
+        case .reconnecting: computerStatus = .reconnecting
+        case .heard, .replying: computerStatus = .online
+        default: break
+        }
+    }
+
+    private func readComputer<T: Sendable>(_ action: (PhoneLink) async throws -> T) async throws -> T {
+        guard paired else { throw MobileError.Offline(detail: "Link this phone first.") }
+        let current = link
+        if computerStatus != .online { computerStatus = .reconnecting }
+        do {
+            let response = try await action(current)
+            try Task.checkCancellation()
+            let currentRoute = await current.route()
+            guard link === current else { throw CancellationError() }
+            route = currentRoute
+            computerStatus = .online
+            return response
+        } catch let error as MobileError {
+            guard link === current else { throw CancellationError() }
+            switch error {
+            case .Unpaired(let detail): forget(detail)
+            case .Offline:
+                let record = await current.pairedRecord()
+                if link === current {
+                    if record == nil {
+                        forget("Link this phone again to talk.")
+                    } else {
+                        route = .disconnected
+                        computerStatus = .offline
+                    }
+                }
+            default:
+                let currentRoute = await current.route()
+                if link === current {
+                    route = currentRoute
+                    computerStatus = route == .disconnected ? .offline : .online
+                }
+            }
+            throw error
+        }
     }
 
     #if DEBUG

@@ -639,6 +639,49 @@ impl Service {
         }
     }
 
+    /// Reuse completed voice outcomes already stored for idempotent retries.
+    /// The authenticated device selects the journal. No chat or profile ID
+    /// can be supplied by the phone.
+    fn phone_history(&self, device: DeviceId) -> Vec<serde_json::Value> {
+        const MAX_TURNS: usize = 50;
+        const MAX_ENTRY_BYTES: usize = 4096;
+        const PAGE_BYTES: usize = 48_000;
+        let state = self.lock();
+        let Some(calls) = state.calls.get(&device) else {
+            return Vec::new();
+        };
+        let mut page = Vec::new();
+        let mut remaining = PAGE_BYTES;
+        for id in calls.order.iter().rev() {
+            let Some((_, ServerFrame::Done { result, .. })) = calls.recorded.get(id) else {
+                continue;
+            };
+            let (Some(heard), Some(reply)) = (result["heard"].as_str(), result["reply"].as_str())
+            else {
+                continue;
+            };
+            if heard.trim().is_empty() || reply.trim().is_empty() {
+                continue;
+            }
+            let clipped = |text: &str| text.floor_char_boundary(text.len().min(MAX_ENTRY_BYTES));
+            let entry = serde_json::json!({
+                "heard": &heard[..clipped(heard)],
+                "reply": &reply[..clipped(reply)],
+                "truncated": heard.len() > MAX_ENTRY_BYTES || reply.len() > MAX_ENTRY_BYTES
+            });
+            let Ok(bytes) = serde_json::to_vec(&entry) else {
+                continue;
+            };
+            let cost = bytes.len() + 1;
+            if cost > remaining || page.len() == MAX_TURNS {
+                break;
+            }
+            remaining -= cost;
+            page.push(entry);
+        }
+        page
+    }
+
     pub fn in_flight(&self, device: &DeviceId) -> usize {
         self.lock()
             .calls
@@ -1024,18 +1067,25 @@ impl Service {
                 Err(error) => failed(id, error),
             };
             {
-                let mut guard = service.lock();
-                let state = &mut *guard;
-                let calls = state.calls.entry(phone).or_default();
-                calls.pending.remove(&id);
-                // Failed turns may be sent again; finished ones are replayed.
-                if matches!(
-                    frame,
-                    ServerFrame::Done { .. } | ServerFrame::Cancelled { .. }
-                ) {
-                    calls.record(id, digest, frame.clone());
+                let mut state = service.lock();
+                // Removal and re-pairing clear the run. Its late completion
+                // must never recreate history for the new pairing.
+                if state
+                    .voice
+                    .get(&phone)
+                    .and_then(|runs| runs.get(&id))
+                    .is_some_and(|active| Arc::ptr_eq(&active, &run))
+                    && let Some(calls) = state.calls.get_mut(&phone)
+                {
+                    calls.pending.remove(&id);
+                    if matches!(
+                        frame,
+                        ServerFrame::Done { .. } | ServerFrame::Cancelled { .. }
+                    ) {
+                        calls.record(id, digest, frame.clone());
+                    }
+                    let _ = state.persist();
                 }
-                let _ = state.persist();
             }
             voice::finish(&run, frame);
             drop(interrupted);
@@ -1182,6 +1232,12 @@ impl Service {
                 notes.reverse();
                 let truncated = notes.len() < all.len();
                 done(serde_json::json!({"notes": notes, "truncated": truncated}))
+            }
+            Op::ReadPhoneHistory {} => {
+                if !need(Scope::Converse) {
+                    return failed(id, OpError::Forbidden);
+                }
+                done(serde_json::json!({"turns":self.phone_history(device.device)}))
             }
             Op::ReadTaskStatus {} => {
                 if !need(Scope::Tasks) {

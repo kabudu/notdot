@@ -1269,6 +1269,15 @@ impl VoiceReplies {
     }
 }
 impl Link {
+    /// Stable identity of this local QUIC connection for coordinating reconnects.
+    pub fn connection_id(&self) -> usize {
+        self.connection.stable_id()
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.connection.close_reason().is_some()
+    }
+
     fn error(&self, error: impl std::fmt::Display) -> LinkError {
         if let Some(ConnectionError::ApplicationClosed(close)) = self.connection.close_reason()
             && let Some(refusal) = refusal_from_code(close.error_code.into_inner())

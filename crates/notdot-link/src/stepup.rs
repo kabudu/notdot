@@ -89,6 +89,7 @@ pub fn op_bytes(op: &crate::protocol::Op) -> Vec<u8> {
             out.extend_from_slice(sha256);
         }
         Op::ReadTaskStatus {} => out.push(12),
+        Op::ReadPhoneHistory {} => out.push(14),
         Op::ProbeInterruption {
             audio,
             reply,

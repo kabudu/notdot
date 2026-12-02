@@ -11,7 +11,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -20,6 +22,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
@@ -52,7 +56,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
@@ -63,6 +70,7 @@ import kotlinx.coroutines.withContext
 import uniffi.notdot_mobile_core.MobileException
 import uniffi.notdot_mobile_core.PairResult
 import uniffi.notdot_mobile_core.LinkRoute
+import uniffi.notdot_mobile_core.PhoneHistoryTurn
 import uniffi.notdot_mobile_core.PhoneTaskStatus
 import uniffi.notdot_mobile_core.PhoneLink
 import uniffi.notdot_mobile_core.SessionEvent
@@ -100,31 +108,55 @@ class MainActivity : ComponentActivity() {
         restoreLink()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, scenario, foreground)
+                Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, ::phoneHistory, ::phoneNotes, scenario, foreground)
             }
         }
     }
 
-    private suspend fun taskStatus(): PhoneTaskStatus? {
-        val link = NotdotState.link ?: return null
+    private suspend fun taskStatus(): PhoneTaskStatus? =
+        try { readComputer { it.readTaskStatus() }.takeIf { it.heading.isNotEmpty() } }
+        catch (_: MobileException) { null }
+
+    private suspend fun phoneHistory() = readComputer { it.readPhoneHistory() }
+    private suspend fun phoneNotes() = readComputer { it.listNotes() }
+
+    private suspend fun <T> readComputer(action: suspend (PhoneLink) -> T): T {
+        val link = NotdotState.link ?: throw MobileException.Offline("Link this phone first.")
+        if (!NotdotState.linked) throw MobileException.Offline("Link this phone first.")
+        if (NotdotState.computerStatus.value != ComputerStatus.ONLINE) {
+            NotdotState.computerStatus.value = ComputerStatus.RECONNECTING
+        }
         return try {
-            val status = link.readTaskStatus()
-            status.takeIf { NotdotState.link === link && it.heading.isNotEmpty() }
-        } catch (error: MobileException.Unpaired) {
-            withContext(Dispatchers.IO) {
-                synchronized(NotdotState) {
-                    if (NotdotState.link === link) {
-                        IdentityStore.standard(this@MainActivity).clear()
-                        StepUpKeys.clear(this@MainActivity)
-                        NotdotState.link = PhoneLink()
-                        NotdotState.linked = false
-                        NotdotState.setStatus(error.detail)
+            val value = action(link)
+            if (NotdotState.link !== link) throw MobileException.Offline("The linked computer changed.")
+            NotdotState.computerStatus.value = ComputerStatus.ONLINE
+            value
+        } catch (error: MobileException) {
+            val removed = error is MobileException.Unpaired ||
+                error is MobileException.Offline && link.pairedRecord() == null
+            if (removed) {
+                withContext(Dispatchers.IO) {
+                    synchronized(NotdotState) {
+                        if (NotdotState.link === link) {
+                            IdentityStore.standard(this@MainActivity).clear()
+                            StepUpKeys.clear(this@MainActivity)
+                            NotdotState.link = PhoneLink()
+                            NotdotState.linked = false
+                            NotdotState.computerStatus.value = ComputerStatus.REMOVED
+                            NotdotState.setStatus("Link this phone again to talk.")
+                        }
                     }
                 }
+                throw error
             }
-            null
-        } catch (_: MobileException) {
-            null
+            if (NotdotState.link === link) {
+                NotdotState.computerStatus.value = if (error is MobileException.Offline) {
+                    ComputerStatus.OFFLINE
+                } else if (link.route() != LinkRoute.DISCONNECTED) {
+                    ComputerStatus.ONLINE
+                } else ComputerStatus.OFFLINE
+            }
+            throw error
         }
     }
 
@@ -139,6 +171,7 @@ class MainActivity : ComponentActivity() {
                 if (NotdotState.link == null) {
                     NotdotState.link = restored
                     NotdotState.linked = paired
+                    if (paired) NotdotState.computerStatus.value = ComputerStatus.RECONNECTING
                     NotdotState.setStatus(NotdotState.idleText())
                 }
             }
@@ -216,12 +249,21 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+private enum class PhoneTab(val label: String, val icon: Int) {
+    TALK("Talk", R.drawable.ic_tab_talk),
+    HISTORY("History", R.drawable.ic_tab_history),
+    NOTES("Notes", R.drawable.ic_tab_notes),
+    SETTINGS("Settings", R.drawable.ic_tab_settings),
+}
+
 @Composable
 private fun Home(
     talk: (Boolean) -> Unit,
     start: () -> Unit,
     permissions: () -> Unit,
     taskStatus: suspend () -> PhoneTaskStatus?,
+    readHistory: suspend () -> List<PhoneHistoryTurn>,
+    readNotes: suspend () -> List<String>,
     scenario: String?,
     foreground: Boolean,
 ) {
@@ -231,23 +273,26 @@ private fun Home(
     val paired by NotdotState.paired.collectAsState()
     val status by NotdotState.status.collectAsState()
     val orb by NotdotState.orb.collectAsState()
-    var settings by rememberSaveable { mutableStateOf(scenario != null) }
+    val computerStatus by NotdotState.computerStatus.collectAsState()
+    var tab by rememberSaveable { mutableStateOf(if (scenario != null) PhoneTab.SETTINGS else PhoneTab.TALK) }
+    val settings = tab == PhoneTab.SETTINGS
+    val talkTab = tab == PhoneTab.TALK
     var linking by rememberSaveable { mutableStateOf(scenario != null) }
     var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
     var reduceMotion by remember { mutableStateOf(preferences.getBoolean("reduce_motion", false)) }
     var interruptReplies by remember { mutableStateOf(preferences.getBoolean("interrupt_replies", false)) }
-    val allowInterruption = interruptReplies && foreground && paired && !settings && !linking && !effects.surface
+    val allowInterruption = interruptReplies && foreground && paired && talkTab && !linking && !effects.surface
     LaunchedEffect(allowInterruption, talking) {
         val permitted = androidx.core.content.ContextCompat.checkSelfPermission(
             context, android.Manifest.permission.RECORD_AUDIO,
         ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         TalkPath.allowInterruption(allowInterruption && permitted)
     }
-    val showTask = foreground && paired && !settings && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
+    val showTask = foreground && paired && talkTab && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
     LaunchedEffect(showTask, paired, settings, linking) {
-        if (!paired || settings || linking) {
+        if (!paired || !talkTab || linking) {
             task = null
             return@LaunchedEffect
         }
@@ -257,48 +302,46 @@ private fun Home(
             delay(10_000)
         }
     }
-    BackHandler(enabled = linking || settings) {
-        if (linking) linking = false else settings = false
+    BackHandler(enabled = linking || !talkTab) {
+        if (linking) linking = false else tab = PhoneTab.TALK
     }
     Scaffold(
         containerColor = Color(0xFF050A14),
         contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             NavigationBar {
-                NavigationBarItem(
-                    selected = !settings,
-                    onClick = { settings = false; linking = false },
-                    icon = { Icon(painterResource(R.drawable.ic_tab_talk), contentDescription = null) },
-                    label = { Text("Talk") },
-                )
-                NavigationBarItem(
-                    selected = settings,
-                    onClick = {
-                        if (!settings) TalkPath.hidden()
-                        settings = true
-                        linking = false
-                    },
-                    icon = { Icon(painterResource(R.drawable.ic_tab_settings), contentDescription = null) },
-                    label = { Text("Settings") },
-                )
+                for (destination in PhoneTab.entries) {
+                    NavigationBarItem(
+                        selected = tab == destination,
+                        onClick = {
+                            if (talkTab && destination != PhoneTab.TALK) TalkPath.hidden()
+                            tab = destination
+                            linking = false
+                        },
+                        icon = { Icon(painterResource(destination.icon), contentDescription = null) },
+                        label = { Text(destination.label) },
+                    )
+                }
             }
         },
     ) { insets ->
         BoxWithConstraints(Modifier.fillMaxSize().padding(insets)) {
             val orbHeight = (maxHeight * 0.44f).coerceIn(140.dp, 320.dp)
-            val scroll = key(settings, linking) { rememberScrollState() }
+            val scroll = key(tab, linking) { rememberScrollState() }
             Column(
                 Modifier.fillMaxWidth().verticalScroll(scroll).padding(24.dp),
-                horizontalAlignment = if (settings || linking) Alignment.Start else Alignment.CenterHorizontally,
+                horizontalAlignment = if (!talkTab || linking) Alignment.Start else Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
+                if (!linking && !settings) ConnectionPill(computerStatus)
                 if (linking) {
                     TextButton({ linking = false }, Modifier.heightIn(min = 48.dp)) {
-                        Text(if (settings) "Back to Settings" else "Back to Talk")
+                        Text("Back to ${tab.label}")
                     }
                     Text("Linked computer", style = MaterialTheme.typography.headlineSmall)
                     Pairing(scenario, paired) {
                         NotdotState.setStatus("Connected. Tap to talk.")
+                        NotdotState.computerStatus.value = ComputerStatus.ONLINE
                         if (!settings) linking = false
                     }
                 } else if (settings) {
@@ -317,11 +360,28 @@ private fun Home(
                             preferences.edit().putBoolean("reduce_motion", it).apply()
                         },
                     )
+                } else if (!talkTab) {
+                    if (tab == PhoneTab.HISTORY) {
+                        PhoneLibrary("History", "Completed conversations from this phone.", "No conversations yet.",
+                            paired, foreground, { linking = true }, readHistory) { turn ->
+                            LibraryCard("You", turn.heard)
+                            LibraryCard("notdot", turn.reply + if (turn.truncated) "…" else "")
+                        }
+                    } else {
+                        PhoneLibrary("Notes", "Your notes and lists from your computer.", "No notes or lists yet.",
+                            paired, foreground, { linking = true }, readNotes) { note ->
+                            val lines = note.trimEnd().lines()
+                            if (lines.size >= 2 && lines[1].isNotEmpty() && lines[1].all { it == '=' }) {
+                                LibraryCard(lines.first(), lines.drop(2).joinToString("\n"))
+                            } else LibraryCard("Note", note)
+                        }
+                    }
                 } else {
                     val update = task.takeIf { showTask }
                     Orb(
                         orb.copy(
                             task = update?.task ?: orb.task,
+                            offline = computerStatus != ComputerStatus.ONLINE,
                             reducedMotion = reduceMotion || !android.animation.ValueAnimator.areAnimatorsEnabled(),
                         ),
                         Modifier.height(orbHeight).fillMaxWidth(),
@@ -362,6 +422,77 @@ private fun Home(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ConnectionPill(status: ComputerStatus) {
+    val tint = when (status) {
+        ComputerStatus.ONLINE -> Color(0xFF9DEDC5)
+        ComputerStatus.RECONNECTING -> Color(0xFFFFD794)
+        ComputerStatus.REMOVED -> Color(0xFFFFB4B4)
+        else -> Color(0xFFC2D1E0)
+    }
+    Row(
+        Modifier.background(tint.copy(alpha = .14f), CircleShape)
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(7.dp).background(tint, CircleShape))
+        Text(status.label, color = tint, style = MaterialTheme.typography.labelLarge)
+    }
+}
+
+@Composable
+private fun LibraryCard(title: String, body: String) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (body.isNotBlank()) Text(body, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}
+
+@Composable
+private fun <T> PhoneLibrary(
+    title: String,
+    subtitle: String,
+    empty: String,
+    paired: Boolean,
+    foreground: Boolean,
+    linkPhone: () -> Unit,
+    read: suspend () -> List<T>,
+    item: @Composable (T) -> Unit,
+) {
+    var entries by remember { mutableStateOf<List<T>?>(null) }
+    var failed by remember { mutableStateOf(false) }
+    var revision by remember { mutableStateOf(0) }
+    LaunchedEffect(paired, foreground, revision) {
+        entries = null
+        failed = false
+        if (!paired || !foreground) return@LaunchedEffect
+        try { entries = read() }
+        catch (_: MobileException) { failed = true }
+    }
+    Text(title, style = MaterialTheme.typography.headlineSmall)
+    Text(subtitle)
+    when {
+        !paired -> OutlinedButton(linkPhone, Modifier.heightIn(min = 48.dp)) { Text("Link this phone") }
+        failed -> {
+            Text("Couldn't load ${title.lowercase()}. Try again when your computer is reachable.")
+            OutlinedButton({ revision++ }, Modifier.heightIn(min = 48.dp)) { Text("Try again") }
+        }
+        entries == null -> Text("Loading…")
+        entries.orEmpty().isEmpty() -> {
+            Text(empty)
+            OutlinedButton({ revision++ }, Modifier.heightIn(min = 48.dp)) { Text("Refresh") }
+        }
+        else -> {
+            OutlinedButton({ revision++ }, Modifier.heightIn(min = 48.dp)) { Text("Refresh") }
+            entries.orEmpty().forEach { item(it) }
         }
     }
 }

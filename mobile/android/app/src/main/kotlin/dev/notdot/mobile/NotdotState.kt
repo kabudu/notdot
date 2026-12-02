@@ -16,6 +16,14 @@ import uniffi.notdot_mobile_core.VoiceSession
 import uniffi.notdot_mobile_core.defaultSessionPolicy
 import uniffi.notdot_mobile_core.orbDefaultHue
 
+enum class ComputerStatus(val label: String) {
+    NOT_LINKED("Computer not linked"),
+    RECONNECTING("Reconnecting"),
+    ONLINE("Computer online"),
+    OFFLINE("Computer offline"),
+    REMOVED("This phone was removed"),
+}
+
 /**
  * Process-wide app state. The session rules live in the Rust core
  * (VoiceSession); Android code feeds it events and applies its effects.
@@ -42,6 +50,8 @@ object NotdotState {
     var linked: Boolean
         get() = _paired.value
         set(value) { _paired.value = value }
+
+    val computerStatus = MutableStateFlow(ComputerStatus.NOT_LINKED)
 
     private var session: VoiceSession? = null
     private val _effects = MutableStateFlow(
@@ -106,6 +116,11 @@ object NotdotState {
     /** Show a voice turn's progress (text only; audio is never logged). */
     fun voice(ui: VoiceUi) {
         handle(SessionEvent.Activity)
+        when (ui) {
+            is VoiceUi.Reconnecting -> if (linked) computerStatus.value = ComputerStatus.RECONNECTING
+            is VoiceUi.Heard, is VoiceUi.Replying -> if (linked) computerStatus.value = ComputerStatus.ONLINE
+            else -> Unit
+        }
         val (mode, text) = when (ui) {
             VoiceUi.Listening -> OrbMode.LISTENING to "Listening…"
             is VoiceUi.Connecting -> OrbMode.THINKING to "Connecting to your computer…"

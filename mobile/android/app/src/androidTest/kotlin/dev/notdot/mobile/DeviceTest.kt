@@ -267,6 +267,11 @@ class DeviceTest {
                 }
                 findLabel(task.detail)
                 findLabel("Start conversation")
+                findLabel("Computer online")
+                click("Notes")
+                findLabel("Synthetic note")
+                click("History")
+                findLabel("No conversations yet.")
                 click("Settings")
                 findLabel("Reduce orb motion")
                 click("Linked computer")

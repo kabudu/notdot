@@ -273,6 +273,7 @@ final class AppModel: ObservableObject {
 
     /// Show a voice turn's progress (text only; audio is never logged).
     func voice(_ ui: VoiceUi) {
+        link.voice(ui)
         handle(.activity)
         let mode: OrbMode
         switch ui {
