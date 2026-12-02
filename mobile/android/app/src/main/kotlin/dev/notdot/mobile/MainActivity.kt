@@ -262,6 +262,7 @@ private fun Home(
     }
     Scaffold(
         containerColor = Color(0xFF050A14),
+        contentColor = MaterialTheme.colorScheme.onBackground,
         bottomBar = {
             NavigationBar {
                 NavigationBarItem(
