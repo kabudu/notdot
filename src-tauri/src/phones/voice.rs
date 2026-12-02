@@ -268,14 +268,18 @@ impl DesktopVoice for AppVoice {
                 })
                 .await
         };
-        crate::quota::finish(
+        let text = crate::quota::finish(
             state,
             provider,
             generation,
             "stt",
             confirmed_phone_text(result),
         )
-        .await
+        .await?;
+        if !valid() {
+            return Err("Voice access changed during transcription".into());
+        }
+        Ok(text)
     }
     async fn submit(&self, text: String) -> Result<String, String> {
         if self.state.snapshot.lock().await.settings.microphone_muted {
