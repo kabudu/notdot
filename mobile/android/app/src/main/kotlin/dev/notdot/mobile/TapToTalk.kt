@@ -1,6 +1,7 @@
 package dev.notdot.mobile
 
 import android.annotation.SuppressLint
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -9,6 +10,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import uniffi.notdot_mobile_core.CaptureState
 import uniffi.notdot_mobile_core.RequestCapture
 import java.util.concurrent.atomic.AtomicBoolean
@@ -128,6 +133,7 @@ object TalkPath {
     @Volatile private var interruptionEnabled = false
     @Volatile private var interruption: AtomicBoolean? = null
     private val probing = AtomicBoolean(false)
+    private val probeLock = Mutex()
     @Volatile private var interruptionEpoch = 0
 
     fun allowInterruption(enabled: Boolean) {
@@ -150,24 +156,37 @@ object TalkPath {
             try {
                 if (!recording.get()) return@launch
                 val mic = microphone(echo = true) ?: return@launch
+                // Keep just the newest captured command while recognition is
+                // busy. Never block the microphone or build up a backlog.
+                val candidates = Channel<Pair<String, ByteArray>>(1, BufferOverflow.DROP_OLDEST)
+                scope.launch {
+                    for ((reply, audio) in candidates) {
+                        probeLock.withLock {
+                            if (!recording.get() || interruptionEpoch != epoch) return@launch
+                            probing.set(true)
+                            try {
+                                if (controller.interrupt(audio, reply) { interruptionEnabled && interruptionEpoch == epoch }) {
+                                    candidates.cancel()
+                                    return@launch
+                                }
+                            } finally {
+                                probing.set(false)
+                                main.post { armFollowUp() }
+                            }
+                        }
+                    }
+                }
                 try {
                     val packet = ByteArray(640)
                     RequestCapture.interruption().use { capture ->
                         while (recording.get()) {
                             val count = mic.read(packet)
                             if (count <= 0 || !recording.get()) break
-                            if (probing.get()) continue
                             when (capture.pushPcm16(packet.copyOf(count))) {
                                 CaptureState.DONE -> {
                                     val pcm = capture.takePcm16()
-                                    probing.set(true)
-                                    scope.launch {
-                                        try {
-                                            controller.interrupt(pcm) { interruptionEnabled && interruptionEpoch == epoch }
-                                        } finally {
-                                            probing.set(false)
-                                            main.post { armFollowUp() }
-                                        }
+                                    controller.interruptionReplyId()?.let { reply ->
+                                        candidates.trySend(reply to pcm)
                                     }
                                 }
                                 CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> { capture.takePcm16() }
@@ -176,6 +195,7 @@ object TalkPath {
                         }
                     }
                 } finally {
+                    candidates.cancel()
                     mic.close()
                 }
             } finally {
@@ -234,7 +254,9 @@ object TalkPath {
     fun get(): TapToTalk = tap ?: run {
         var self: TapToTalk? = null
         val lastSpeechAt = java.util.concurrent.atomic.AtomicLong(0)
-        val player = ReplyPlayer(onPlaybackStarted = {
+        val player = ReplyPlayer(audioUsage = {
+            if (interruptionEnabled) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_ASSISTANT
+        }, onPlaybackStarted = {
             val endedAt = lastSpeechAt.getAndSet(0)
             if (BuildConfig.DEBUG && endedAt != 0L) {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - endedAt

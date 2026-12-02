@@ -14,6 +14,7 @@ import android.util.Log
  * queue has finished or been stopped (wake is suppressed in between).
  */
 class ReplyPlayer(
+    private val audioUsage: () -> Int = { AudioAttributes.USAGE_ASSISTANT },
     private val onPlaybackStarted: () -> Unit = {},
     private val onPlaying: (Boolean) -> Unit = {},
 ) : ReplySink {
@@ -65,7 +66,7 @@ class ReplyPlayer(
         try {
             p.setAudioAttributes(
                 AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                    .setUsage(audioUsage())
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build(),
             )

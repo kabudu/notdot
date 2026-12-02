@@ -303,15 +303,16 @@ class VoiceTurns(
         }
     }
 
-    suspend fun interrupt(pcm: ByteArray, allowed: () -> Boolean) {
-        val (previous, spoken) = synchronized(this) {
-            (replyId ?: return) to replyText
-        }
-        if (!allowed() || spoken.isBlank()) return
+    @Synchronized
+    fun interruptionReplyId(): String? = replyId
+
+    suspend fun interrupt(pcm: ByteArray, previous: String, allowed: () -> Boolean): Boolean {
+        val spoken = synchronized(this) { replyText.takeIf { replyId == previous } } ?: return false
+        if (!allowed() || spoken.isBlank()) return false
         val id = newRequestId()
-        val decision = try { client.probeInterrupt(id, pcm, spoken) } catch (_: MobileException) { return }
+        val decision = try { client.probeInterrupt(id, pcm, spoken) } catch (_: MobileException) { return false }
         synchronized(this) {
-            if (replyId != previous || !allowed() || decision == SpokenInterruption.IGNORE) return
+            if (replyId != previous || !allowed() || decision == SpokenInterruption.IGNORE) return false
             requestId = null
             replyId = null
             replyText = ""
@@ -322,6 +323,7 @@ class VoiceTurns(
             } else {
                 send(pcm, 0u, null, id, previous)
             }
+            return true
         }
     }
 

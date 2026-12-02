@@ -121,15 +121,17 @@ class VoiceTurnsTest {
         feed(turns, speech)
         withTimeout(5_000) { while (sink.played.isEmpty()) kotlinx.coroutines.delay(10) }
         val playbackStops = sink.stops
-        repeat(2) { turns.interrupt(speech) { true } }
+        val original = checkNotNull(turns.interruptionReplyId())
+        repeat(2) { assertTrue(!turns.interrupt(speech, original) { true }) }
         assertTrue(turns.busy)
         assertEquals(playbackStops, sink.stops)
         client.decision = SpokenInterruption.STOP
         var visible = true
-        turns.interrupt(speech) { visible.also { visible = false } }
+        turns.interrupt(speech, original) { visible.also { visible = false } }
         assertTrue(turns.busy)
         assertEquals(playbackStops, sink.stops)
-        turns.interrupt(speech) { true }
+        assertTrue(!turns.interrupt(speech, "previous reply") { true })
+        assertTrue(turns.interrupt(speech, original) { true })
         assertTrue(withTimeout(5_000) { ended.await() }.result.cancelled)
         hold.complete(Unit)
         withTimeout(5_000) { client.done.await() }
