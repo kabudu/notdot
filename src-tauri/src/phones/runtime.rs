@@ -578,6 +578,18 @@ impl Backend for AppBackend {
             if settings.transcription_id() != "deepgram" {
                 return None;
             }
+            // Compare Flux with identical transport, provider, and reply settings.
+            // The opt-in debug run alternates from buffered to live for each upload.
+            #[cfg(debug_assertions)]
+            if std::env::var_os("NOTDOT_PHONE_COMPARE_TRANSCRIPTION").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+                if ATTEMPTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
+                    return None;
+                }
+            }
             Some(
                 async {
                     let profile = ProfileId::parse(&profile).map_err(|_| OpError::Forbidden)?;
