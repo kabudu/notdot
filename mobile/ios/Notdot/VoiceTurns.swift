@@ -111,8 +111,10 @@ final class VoiceTurns: @unchecked Sendable {
         case .done, .tooLong:
             capture = nil
             let pcm = current.takePcm16()
-            send(pcm)
+            let id = newRequestId()
+            beginReply(id)
             lock.unlock()
+            send(pcm, id: id)
         case .noSpeech:
             capture = nil
             lock.unlock()
@@ -123,10 +125,14 @@ final class VoiceTurns: @unchecked Sendable {
     }
 
     /// Call with the lock held.
-    private func send(_ pcm16: Data, id: String = newRequestId(), previous: String? = nil) {
+    private func beginReply(_ id: String) {
         requestId = id
         replyId = id
         replyText = ""
+    }
+
+    private func send(_ pcm16: Data, id: String, previous: String? = nil) {
+        guard isCurrent(id) else { return }
         ui(.sending)
         let listener = Listener(owner: self, id: id)
         Task.detached { [client, weak self] in
@@ -149,18 +155,19 @@ final class VoiceTurns: @unchecked Sendable {
                 outcome = .failed(plainDetail(error))
             }
             guard let self else { return }
-            self.lock.withLock {
-                guard self.requestId == id else { return }
+            let current = self.lock.withLock {
+                guard self.requestId == id else { return false }
                 self.requestId = nil
-                self.ui(outcome)
+                return true
             }
+            if current { self.ui(outcome) }
         }
     }
 
     private func isCurrent(_ id: String) -> Bool { lock.withLock { requestId == id } }
 
     fileprivate func deliver(_ id: String, _ action: () -> Void) {
-        lock.withLock { if requestId == id { action() } }
+        if isCurrent(id) { action() }
     }
 
     func interrupt(_ pcm: Data, allowed: @Sendable () -> Bool) async {
@@ -169,18 +176,21 @@ final class VoiceTurns: @unchecked Sendable {
         let id = newRequestId()
         guard let decision = try? await client.probeInterrupt(id: id, pcm: pcm, reply: spoken),
               decision != .ignore else { return }
-        lock.withLock {
-            guard replyId == previous, allowed() else { return }
+        let applied = lock.withLock {
+            guard replyId == previous, allowed() else { return false }
             replyId = nil
             replyText = ""
             requestId = nil
             sink.stopAll()
-            if decision == .stop {
-                Task.detached { [client] in await client.cancel(requestId: previous) }
-                ui(.finished(cancelled: true, hasReply: false))
-            } else {
-                send(pcm, id: id, previous: previous)
-            }
+            if decision == .replace { beginReply(id) }
+            return true
+        }
+        guard applied else { return }
+        if decision == .stop {
+            Task.detached { [client] in await client.cancel(requestId: previous) }
+            ui(.finished(cancelled: true, hasReply: false))
+        } else {
+            send(pcm, id: id, previous: previous)
         }
     }
 
@@ -208,12 +218,19 @@ final class VoiceTurns: @unchecked Sendable {
         func heard(text: String) { owner?.deliver(id) { owner?.ui(.heard(text)) } }
         func replyText(text: String) {
             guard let owner else { return }
-            owner.deliver(id) {
+            let current = owner.lock.withLock {
+                guard owner.requestId == id else { return false }
                 owner.replyText = String((owner.replyText + " " + text).suffix(3000))
-                owner.ui(.replying(text))
+                return true
+            }
+            if current { owner.ui(.replying(text)) }
+        }
+        func replyClip(clip: UInt32, mime: String, audio: Data) {
+            guard let owner else { return }
+            owner.lock.withLock {
+                if owner.requestId == id { owner.sink.play(clip: clip, mime: mime, audio: audio) }
             }
         }
-        func replyClip(clip: UInt32, mime: String, audio: Data) { owner?.deliver(id) { owner?.sink.play(clip: clip, mime: mime, audio: audio) } }
         func reconnecting(attempt: UInt32) { owner?.deliver(id) { owner?.ui(.reconnecting(attempt)) } }
     }
 }
