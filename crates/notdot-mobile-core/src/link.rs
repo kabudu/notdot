@@ -37,6 +37,13 @@ pub enum PairResult {
     Rejected { reason: String },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneTaskStatus {
+    pub task: crate::orb::OrbTask,
+    pub heading: String,
+    pub detail: String,
+}
+
 fn link_error(error: impl std::fmt::Display) -> MobileError {
     MobileError::Link {
         detail: error.to_string(),
@@ -317,6 +324,50 @@ impl PhoneLink {
                 })
                 .unwrap_or_default()),
             other => Err(link_error(format!("{other:?}"))),
+        }
+    }
+
+    /// Read the desktop's task summary for this phone's paired profile.
+    pub async fn read_task_status(&self) -> Result<PhoneTaskStatus, MobileError> {
+        let snapshot = tokio::time::timeout(VOICE_CONNECT_WAIT, async {
+            let read = || self.call(RequestId::random(), Op::ReadTaskStatus {});
+            match read().await {
+                Err(MobileError::Offline { .. }) => {
+                    let relay_only = {
+                        let state = self.state.lock().await;
+                        if state.paired.is_none() {
+                            return Err(offline());
+                        }
+                        state
+                            .phone
+                            .as_ref()
+                            .is_some_and(|(_, relay_only)| *relay_only)
+                    };
+                    self.connect(relay_only).await?;
+                    read().await
+                }
+                result => result,
+            }
+        })
+        .await
+        .map_err(|_| offline())??;
+        match snapshot {
+            ServerFrame::Done { result, .. } => {
+                use crate::orb::OrbTask;
+                let (task, heading) = match result["cue"].as_str() {
+                    Some("attention") => (OrbTask::Attention, "Needs you"),
+                    Some("review") => (OrbTask::Review, "Result needs review"),
+                    Some("working") => (OrbTask::Working, "Working"),
+                    Some("finished") => (OrbTask::Finished, "Reported complete"),
+                    _ => (OrbTask::None, ""),
+                };
+                Ok(PhoneTaskStatus {
+                    task,
+                    heading: heading.to_owned(),
+                    detail: result["detail"].as_str().unwrap_or("").to_owned(),
+                })
+            }
+            other => Err(refused(other)),
         }
     }
 
@@ -974,7 +1025,9 @@ mod tests {
             drop(phone);
 
             let restarted = PhoneLink::restore(identity, Some(record.clone())).unwrap();
-            restarted.connect(false).await.unwrap();
+            let status = restarted.read_task_status().await.unwrap();
+            assert_eq!(status.task, crate::orb::OrbTask::None);
+            assert!(status.heading.is_empty());
             restarted
                 .add_note(new_request_id(), "after restart".into())
                 .await
@@ -1660,7 +1713,7 @@ mod tests {
             eprintln!("interrupted erase: replay original request");
             let error = phone.reset_memory(erase, keys.clone()).await.unwrap_err();
             assert!(
-                matches!(&error, MobileError::Link { detail } if detail.contains("may or may not")),
+                matches!(&error, MobileError::Link { detail } if detail.contains("may have gone through")),
                 "{error:?}"
             );
             assert_eq!(keys.signed.load(Ordering::SeqCst), 1, "no second prompt");

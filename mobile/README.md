@@ -4,6 +4,14 @@ Status: **private prototype on a draft branch.** Native SwiftUI (iOS) and Jetpac
 
 The conversation is voice-only. Text fields exist only for setup (pairing). There is no chat composer.
 
+## Task updates
+
+When the paired computer reports a tracked task, the mobile home screen shows
+its most important update beside the orb. It can show work in progress, a task
+that needs attention, a result to review or a reported completion. Updates
+are scoped to the person bound to the phone and refresh while the app is open
+and idle. Tap to talk and ask “How are my tasks doing?” to hear your updates.
+
 ## Layout
 
 | Path | What it is |

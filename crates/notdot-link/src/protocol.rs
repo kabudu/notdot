@@ -52,6 +52,7 @@ pub enum Op {
     },
     ListNotes {},
     ReadSettings {},
+    ReadTaskStatus {},
     /// Compare-and-set against the desktop's settings revision.
     StageSetting {
         key: String,

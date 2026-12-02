@@ -88,6 +88,7 @@ pub fn op_bytes(op: &crate::protocol::Op) -> Vec<u8> {
             out.extend_from_slice(&samples.to_be_bytes());
             out.extend_from_slice(sha256);
         }
+        Op::ReadTaskStatus {} => out.push(12),
     }
     out
 }

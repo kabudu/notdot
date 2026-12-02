@@ -83,6 +83,19 @@ final class LinkModel: ObservableObject {
         do { route = try await link.connect(relayOnly: relayOnly) } catch { report(error) }
     }
 
+    func taskStatus() async -> PhoneTaskStatus? {
+        let current = link
+        do {
+            let status = try await current.readTaskStatus()
+            return link === current ? status : nil
+        } catch let MobileError.Unpaired(detail) {
+            if link === current { forget(detail) }
+            return nil
+        } catch {
+            return nil
+        }
+    }
+
     func refreshNotes() async {
         do { notes = try await link.listNotes() } catch { report(error) }
     }

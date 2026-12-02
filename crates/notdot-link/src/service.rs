@@ -63,6 +63,12 @@ pub trait Backend: Send + Sync + 'static {
     /// All notes, oldest first.
     fn list_notes(&self, profile: String) -> BoxFuture<Result<Vec<(u64, String)>, OpError>>;
     fn read_settings(&self, profile: String) -> BoxFuture<Result<Settings, OpError>>;
+    /// A read-only summary for the profile bound to the requesting phone.
+    fn read_task_status(&self, _profile: String) -> BoxFuture<Result<serde_json::Value, OpError>> {
+        Box::pin(std::future::ready(Ok(
+            serde_json::json!({"cue":"none","detail":""}),
+        )))
+    }
     fn stage_setting(
         &self,
         profile: String,
@@ -950,6 +956,15 @@ impl Service {
                 notes.reverse();
                 let truncated = notes.len() < all.len();
                 done(serde_json::json!({"notes": notes, "truncated": truncated}))
+            }
+            Op::ReadTaskStatus {} => {
+                if !need(Scope::Tasks) {
+                    return failed(id, OpError::Forbidden);
+                }
+                match backend.read_task_status(profile).await {
+                    Ok(status) => done(status),
+                    Err(error) => failed(id, error),
+                }
             }
             Op::ReadSettings {} => {
                 if !need(Scope::ReadSettings) {

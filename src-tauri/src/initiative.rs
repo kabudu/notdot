@@ -199,6 +199,28 @@ impl Initiative {
         Ok(())
     }
 
+    #[cfg(feature = "phones")]
+    pub async fn phone_tasks(
+        &self,
+        profile: &notdot_core::profiles::ProfileId,
+        mut tasks: Vec<notdot_core::task_awareness::Task>,
+    ) -> notdot_core::task_awareness::Awareness {
+        let journal = self.journal.lock().await;
+        let now = now();
+        for task in journal
+            .entries
+            .iter()
+            .rev()
+            .filter(|entry| !entry.dismissed && entry.expires > now && visible_to(entry, profile))
+            .filter_map(|entry| entry.task.as_ref())
+        {
+            if !tasks.iter().any(|live| live.key == task.key) {
+                tasks.push(task.clone());
+            }
+        }
+        notdot_core::task_awareness::Awareness::new(tasks)
+    }
+
     pub async fn task_command(
         &self,
         text: &str,

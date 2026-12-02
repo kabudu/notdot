@@ -8,6 +8,8 @@ import UniformTypeIdentifiers
 /// There is no conversation text field; text appears only in setup (pairing).
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var taskStatus: PhoneTaskStatus?
     @State private var showingLink = Self.openSensitive
     #if DEBUG
     /// Debug-only: open the sensitive-actions screen at launch (UI tests).
@@ -20,8 +22,18 @@ struct ContentView: View {
         ZStack {
             Color(red: 0.02, green: 0.04, blue: 0.08).ignoresSafeArea()
             VStack(spacing: 24) {
-                OrbView(state: model.orb)
+                OrbView(state: taskOrb)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if showTask, let taskStatus, !taskStatus.heading.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(taskStatus.heading).font(.headline)
+                        Text(taskStatus.detail).font(.subheadline).lineLimit(3)
+                        Text("Ask “How are my tasks doing?”").font(.caption)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(14)
+                    .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
                 Text(model.status)
                     .font(.title3)
                     .foregroundStyle(.white)
@@ -39,12 +51,34 @@ struct ContentView: View {
                         .frame(minHeight: 44)
                         .accessibilityHint("Listens for your companion's name until you stop or it goes quiet.")
                 }
-                Button("Linked computer") { showingLink = true }
+                Button("Linked computer") {
+                    taskStatus = nil
+                    showingLink = true
+                }
                     .frame(minHeight: 44)
             }
             .padding()
         }
         .sheet(isPresented: $showingLink) { PairingView(link: model.link) }
+        .task(id: showTask) {
+            guard showTask else { return }
+            while !Task.isCancelled {
+                let status = await model.link.taskStatus()
+                guard !Task.isCancelled else { return }
+                taskStatus = status
+                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            }
+        }
+    }
+
+    private var showTask: Bool {
+        scenePhase == .active && !showingLink && model.talk == .idle && !model.effects.surface
+    }
+
+    private var taskOrb: OrbState {
+        var orb = model.orb
+        if showTask, let taskStatus { orb.task = taskStatus.task }
+        return orb
     }
 
     private var talkTitle: String {

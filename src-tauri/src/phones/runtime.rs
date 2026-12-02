@@ -549,6 +549,36 @@ impl Backend for AppBackend {
                 .collect())
         })
     }
+    fn read_task_status(&self, profile: String) -> BoxFuture<Result<Value, OpError>> {
+        let state = self.state();
+        Box::pin(async move {
+            use notdot_core::task_awareness::{Activity, Outcome};
+            let state = state?;
+            let context = Self::context(&state, &profile).await?;
+            let runtime = context.session_runtime.lock().await.clone();
+            let live = if let Some(runtime) = runtime {
+                runtime.working_tasks().await
+            } else {
+                Vec::new()
+            };
+            let summary = context.initiative.phone_tasks(&context.id, live).await;
+            let detail = summary
+                .tasks
+                .iter()
+                .find(|task| match summary.cue.as_str() {
+                    "attention" => task.activity == Activity::Attention,
+                    "review" => {
+                        task.activity == Activity::Finished && task.outcome != Outcome::Success
+                    }
+                    "working" => task.activity == Activity::Working,
+                    "finished" => task.activity == Activity::Finished,
+                    _ => false,
+                })
+                .map(|task| task.description())
+                .unwrap_or_default();
+            Ok(json!({"cue":summary.cue,"detail":detail}))
+        })
+    }
     fn read_settings(&self, profile: String) -> BoxFuture<Result<Settings, OpError>> {
         let state = self.state();
         Box::pin(async move {
@@ -822,6 +852,26 @@ mod tests {
             for private in ["thread_id", "runtime_path", "voice_id", "api_key"] {
                 assert!(!result.to_string().contains(private));
             }
+            let owner_context = state.profiles.owner();
+            owner_context.initiative.task_completed(&notdot_core::session_runtime::Completion {
+                thread_id: "private-task".into(),
+                turn_id: "owner-turn".into(),
+                title: "Private owner task".into(),
+                status: "completed".into(),
+                summary: String::new(),
+                report: None,
+                announce: false,
+                origin: None,
+            }).await.unwrap();
+            let update = AppBackend(Arc::downgrade(&state))
+                .read_task_status(owner_context.id.as_str().into()).await.unwrap();
+            drop(owner_context);
+            assert!(update["detail"].as_str().unwrap().contains("Private owner task"));
+            let status = link.call(RequestId::random(), Op::ReadTaskStatus {}, None).await.unwrap();
+            assert!(matches!(
+                status,
+                ServerFrame::Done { result, .. } if result["cue"] == "none" && result["detail"] == ""
+            ));
             // Members cannot obtain a sensitive challenge or erase owner data.
             assert!(matches!(
                 link.call(RequestId::random(), Op::ResetMemory {}, None)

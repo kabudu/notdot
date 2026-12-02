@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -38,11 +39,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.notdot_mobile_core.MobileException
 import uniffi.notdot_mobile_core.PairResult
 import uniffi.notdot_mobile_core.LinkRoute
+import uniffi.notdot_mobile_core.PhoneTaskStatus
 import uniffi.notdot_mobile_core.PhoneLink
 import uniffi.notdot_mobile_core.SessionEvent
 
@@ -52,6 +55,7 @@ import uniffi.notdot_mobile_core.SessionEvent
  * opt-in experiment. Text only in setup.
  */
 class MainActivity : ComponentActivity() {
+    private var foreground by mutableStateOf(false)
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted[Manifest.permission.RECORD_AUDIO] == true) VoiceSessionService.start(this)
         else NotdotState.setStatus("Microphone access is off. Turn it on in Settings to talk hands-free.")
@@ -74,7 +78,32 @@ class MainActivity : ComponentActivity() {
         val scenario = if (BuildConfig.DEBUG) intent.getStringExtra("notdotSensitiveScenario") else null
         restoreLink()
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme()) { Home(::talk, ::startHandsFree, ::openPermissions, scenario) }
+            MaterialTheme(colorScheme = darkColorScheme()) {
+                Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, scenario, foreground)
+            }
+        }
+    }
+
+    private suspend fun taskStatus(): PhoneTaskStatus? {
+        val link = NotdotState.link ?: return null
+        return try {
+            val status = link.readTaskStatus()
+            status.takeIf { NotdotState.link === link && it.heading.isNotEmpty() }
+        } catch (error: MobileException.Unpaired) {
+            withContext(Dispatchers.IO) {
+                synchronized(NotdotState) {
+                    if (NotdotState.link === link) {
+                        IdentityStore.standard(this@MainActivity).clear()
+                        StepUpKeys.clear(this@MainActivity)
+                        NotdotState.link = PhoneLink()
+                        NotdotState.linked = false
+                        NotdotState.setStatus(error.detail)
+                    }
+                }
+            }
+            null
+        } catch (_: MobileException) {
+            null
         }
     }
 
@@ -122,6 +151,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        foreground = true
         NotdotState.handle(SessionEvent.AppVisible, permitted())
         // Debug-only unattended test hook: start a session from the visible
         // activity (RECORD_AUDIO must already be granted, e.g. `pm grant`).
@@ -132,6 +162,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onStop() {
+        foreground = false
         // Tap to talk only listens while the app is in use; a reply keeps playing.
         TalkPath.get().hidden()
         NotdotState.handle(SessionEvent.AppHidden, permitted())
@@ -160,20 +191,52 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun Home(talk: () -> Unit, start: () -> Unit, permissions: () -> Unit, scenario: String?) {
+private fun Home(
+    talk: () -> Unit,
+    start: () -> Unit,
+    permissions: () -> Unit,
+    taskStatus: suspend () -> PhoneTaskStatus?,
+    scenario: String?,
+    foreground: Boolean,
+) {
     val effects by NotdotState.effects.collectAsState()
     val talking by TalkPath.state.collectAsState()
     val paired by NotdotState.paired.collectAsState()
     val status by NotdotState.status.collectAsState()
     val orb by NotdotState.orb.collectAsState()
     var linking by remember { mutableStateOf(scenario != null) }
+    var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
+    val showTask = foreground && paired && !linking && talking == TalkState.IDLE && !effects.surface
+    LaunchedEffect(foreground, paired, linking, talking, effects.surface) {
+        if (!paired || linking) {
+            task = null
+            return@LaunchedEffect
+        }
+        if (!showTask) return@LaunchedEffect
+        while (true) {
+            task = taskStatus()
+            delay(10_000)
+        }
+    }
     Column(
         Modifier.fillMaxSize().background(Color(0xFF050A14)).padding(24.dp)
             .then(if (linking) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (!linking) Orb(orb, Modifier.weight(1f).fillMaxWidth())
+        if (!linking) {
+            val update = task.takeIf { showTask }
+            Orb(orb.copy(task = update?.task ?: orb.task), Modifier.weight(1f).fillMaxWidth())
+            update?.let { statusUpdate ->
+                Card(Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(statusUpdate.heading, style = MaterialTheme.typography.titleSmall)
+                        Text(statusUpdate.detail, style = MaterialTheme.typography.bodySmall, maxLines = 3)
+                        Text("Ask “How are my tasks doing?”", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
         Text(status, color = Color.White, style = MaterialTheme.typography.titleMedium)
         val context = androidx.compose.ui.platform.LocalContext.current
         if (!linking) Button({ if (paired) talk() else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
