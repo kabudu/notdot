@@ -40,3 +40,10 @@ These results say nothing about WAN latency, mobile networks or load.
 - Budgets (targets): CPU at most 1 core, memory at most 256 MiB, disk at most 100 MB. Alert at 50 GB/month of relay egress; review at 200 GB/month.
 - Rollback: `docker compose down`; remove the proxy server block and the DNS record. No other service, file or setting changes, so rollback is complete. Phones then fall back to "computer unreachable" away from home; on the same network they still connect directly.
 - Production needs at least two relays in different regions (iroh guidance). One relay on a shared host suits a private beta only.
+
+
+For a device handoff test, launch a desktop debug build with the `phones`
+feature and `NOTDOT_PHONE_TEST_RELAY_URL` set to the staging relay's HTTPS URL.
+Use a certificate trusted by both devices. Open Phones and refresh until the
+test relay is ready, then pair from a fresh QR. The QR carries the relay address.
+A phone paired from a LAN-only QR needs a fresh pairing for this test.

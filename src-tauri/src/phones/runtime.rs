@@ -34,6 +34,37 @@ struct Inner {
     error: Option<String>,
     worker: Option<tokio::task::JoinHandle<()>>,
 }
+fn phone_test_relay() -> Option<std::ffi::OsString> {
+    #[cfg(debug_assertions)]
+    return std::env::var_os("NOTDOT_PHONE_TEST_RELAY_URL");
+    #[cfg(not(debug_assertions))]
+    None
+}
+
+fn phone_network(test_relay: Option<&std::ffi::OsStr>) -> Result<NetConfig, String> {
+    let relays = test_relay
+        .map(|endpoint| {
+            let invalid = "Use an HTTPS test relay URL without credentials, query or fragment";
+            let endpoint = endpoint.to_str().ok_or(invalid)?;
+            let parsed = tauri::Url::parse(endpoint).map_err(|_| invalid)?;
+            if !parsed.username().is_empty()
+                || parsed.password().is_some()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+            {
+                return Err(invalid);
+            }
+            notdot_link::transport::relay_map(endpoint, false).map_err(|_| invalid)
+        })
+        .transpose()?;
+    Ok(NetConfig {
+        relays,
+        direct: true,
+        insecure_test_relay: false,
+        relay_roots: vec![],
+    })
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -170,14 +201,10 @@ impl Phones {
         };
         let weak = Arc::downgrade(state);
         let epochs = weak.clone();
+        let network = phone_network(phone_test_relay().as_deref())?;
         let desktop = Desktop::bind_with(
             Some(secret),
-            &NetConfig {
-                relays: None,
-                direct: true,
-                insecure_test_relay: false,
-                relay_roots: vec![],
-            },
+            &network,
             notdot_link::service::system_clock(),
             DesktopOptions {
                 backend: Some(Arc::new(AppBackend(weak))),
@@ -325,7 +352,7 @@ impl Phones {
                 .collect();
             devices = desktop.devices().iter().map(|d| json!({"id":hex(&d.device.0),"name":d.name,"profile":d.profile.id,"owner":d.device_profile == DeviceProfile::Owner,"step_up":desktop.step_up_state(d.device)})).collect();
         }
-        json!({"available":true,"running":inner.desktop.is_some(),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
+        json!({"available":true,"running":inner.desktop.is_some(),"test_relay":phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
     }
     pub async fn create_offer(&self, state: &AppState, profile: &str) -> Result<Value, String> {
         let id = ProfileId::parse(profile)?;
@@ -338,6 +365,9 @@ impl Phones {
             .desktop
             .as_ref()
             .ok_or("Turn on phone connections first")?;
+        if phone_test_relay().is_some() && desktop.addr().relay_urls().next().is_none() {
+            return Err("The test relay is still connecting. Try again when it is ready.".into());
+        }
         let qr = desktop
             .create_offer(
                 ProfileRef {
@@ -678,6 +708,24 @@ impl Backend for AppBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_relay_is_opt_in_and_requires_https() {
+        use std::ffi::OsStr;
+        assert!(phone_network(None).unwrap().relays.is_none());
+        let secured = phone_network(Some(OsStr::new("https://relay.example.test"))).unwrap();
+        assert!(secured.relays.is_some());
+        assert!(secured.direct);
+        assert!(!secured.insecure_test_relay);
+        for invalid in [
+            "http://relay.example.test",
+            "https://person:secret@relay.example.test",
+            "https://relay.example.test/?token=x",
+        ] {
+            assert!(phone_network(Some(OsStr::new(invalid))).is_err());
+        }
+    }
+
     use notdot_core::profiles::Actor;
     use notdot_link::{
         pairing::QrPayload,

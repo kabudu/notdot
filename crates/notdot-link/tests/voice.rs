@@ -138,8 +138,12 @@ async fn a_voice_turn_streams_its_reply_resumes_after_a_drop_and_never_runs_twic
             clip_samples: 30_000,
         };
         let (desktop, phone, addr) = paired(&relays, voice.clone()).await;
-        // Over the relay, as from outside the home network.
-        let link = phone.connect(relay_only(&addr)).await.unwrap();
+        let direct = EndpointAddr::from_parts(
+            addr.id,
+            addr.addrs.iter().filter(|a| matches!(a, TransportAddr::Ip(_))).cloned(),
+        );
+        let link = phone.connect(direct.clone()).await.unwrap();
+        assert_eq!(link.route(), notdot_link::transport::Route::Direct);
         let pcm = request(1.2, 8000.0);
         let id = RequestId::random();
         let mut got = Received::default();
@@ -149,8 +153,12 @@ async fn a_voice_turn_streams_its_reply_resumes_after_a_drop_and_never_runs_twic
         // The network drops mid-reply: the turn keeps running.
         link.close();
         drop(replies);
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let link = phone.connect(relay_only(&addr)).await.unwrap();
+        let secret = phone.secret();
+        phone.close().await;
+        let cellular = Phone::bind(Some(secret.clone()), &NetConfig { direct: false, ..net(&relays) }).await.unwrap();
+        cellular.online().await;
+        let link = cellular.connect(relay_only(&addr)).await.unwrap();
+        assert_eq!(link.route(), notdot_link::transport::Route::Relay);
         let mut replies = link.voice_resume(id, got.next()).await.unwrap();
         got.read(&mut replies, None).await;
         assert_eq!(got.duplicates, 0);
@@ -175,6 +183,11 @@ async fn a_voice_turn_streams_its_reply_resumes_after_a_drop_and_never_runs_twic
         assert_eq!(texts, ["Synthetic sentence 1.", "Synthetic sentence 2.", "Synthetic sentence 3."]);
         // Sending the same request again (unsure whether it arrived) replays
         // the same reply from its start; the turn is not run twice.
+        link.close();
+        cellular.close().await;
+        let phone = Phone::bind(Some(secret), &net(&relays)).await.unwrap();
+        let link = phone.connect(direct).await.unwrap();
+        assert_eq!(link.route(), notdot_link::transport::Route::Direct);
         let mut again = Received::default();
         let mut replies = link.voice_turn(id, &pcm).await.unwrap();
         again.read(&mut replies, None).await;

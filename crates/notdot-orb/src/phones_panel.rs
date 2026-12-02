@@ -127,7 +127,15 @@ fn render(v: &Value) -> Result<(), String> {
     }
     input("phones-enable").set_checked(v["settings"]["enabled"].as_bool().unwrap_or(false));
     status(v["error"].as_str().unwrap_or(if v["running"] == true {
-        "Ready for phones on the same network."
+        if v["test_relay"] == true {
+            if v["relay_ready"] == true {
+                "Ready on Wi-Fi and through the test relay."
+            } else {
+                "Ready on Wi-Fi. Connecting to the test relay…"
+            }
+        } else {
+            "Ready for phones on the same network."
+        }
     } else {
         "Phone connections are off."
     }));
