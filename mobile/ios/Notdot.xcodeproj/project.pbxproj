@@ -9,6 +9,10 @@
 			isa = PBXBuildFile;
 			fileRef = A0409E8EFFFDD9F75A3B85DF;
 		};
+		01847E0B55C1B0C4167D3C5B = {
+			isa = PBXBuildFile;
+			fileRef = "5BA2867833BDA18309B37704";
+		};
 		0219F477F9B32FB07F19941B = {
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
@@ -283,6 +287,12 @@
 			};
 			name = Debug;
 		};
+		5BA2867833BDA18309B37704 = {
+			isa = PBXFileReference;
+			lastKnownFileType = text.xml;
+			path = Notdot/PrivacyInfo.xcprivacy;
+			sourceTree = "<group>";
+		};
 		5DF6E2C456B50FD7FAF349D1 = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -307,7 +317,7 @@
 				OTHER_LDFLAGS = "-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++";
 				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/build/lib/$(PLATFORM_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = NOTDOT_WAKE;
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 			};
 			name = Release;
 		};
@@ -343,7 +353,7 @@
 				OTHER_LDFLAGS = "-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++";
 				FRAMEWORK_SEARCH_PATHS = "$(SRCROOT)/build/lib/$(PLATFORM_NAME)";
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "NOTDOT_WAKE DEBUG";
-				ASSETCATALOG_COMPILER_APPICON_NAME = "";
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
 				DEBUG_INFORMATION_FORMAT = dwarf;
 			};
@@ -364,6 +374,7 @@
 				D60735A49F41FC2FBB72E799,
 				"8FF85A8516627E740F74A2C8",
 				"4F4074DAD65C6F9D3BA0482F",
+				"5BA2867833BDA18309B37704",
 				"56030A522E2313D0590B0AB6",
 				"1C86A7F0B60182EBBDFC43DB",
 				"2F490D45043662B45427798D",
@@ -403,6 +414,7 @@
 			buildActionMask = "2147483647";
 			files = (
 				"4FD355EC4436DBBA48BADB6A",
+				"01847E0B55C1B0C4167D3C5B",
 			);
 			runOnlyForDeploymentPostprocessing = "0";
 		};

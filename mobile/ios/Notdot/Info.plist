@@ -7,7 +7,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>notdot asks for Face ID before your computer carries out a sensitive action you started from this phone.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>notdot listens for your companion's name on this phone. Wake audio stays on the phone; only what you say after the name goes to your computer.</string>
+	<string>Use your microphone to talk to notdot. Your requests go to your linked computer over an encrypted connection.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>notdot connects directly to your computer when you are on the same network.</string>
 	<key>NSSupportsLiveActivities</key>

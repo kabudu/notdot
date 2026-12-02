@@ -25,7 +25,7 @@ APP_SOURCES = ['Notdot/NotdotApp.swift', 'Notdot/ContentView.swift', 'Notdot/Orb
 WIDGET_SOURCES = ['NotdotWidgets/NotdotWidgets.swift', 'NotdotShared/SessionActivity.swift']
 TEST_SOURCES = ['NotdotTests/NotdotTests.swift']
 TEST_RESOURCES = [('orb-golden', '../../crates/notdot-orb/fixtures/orb-golden'), ('wake-fixtures', '../../src-tauri/tests/fixtures')]
-APP_RESOURCES = ['Notdot/LaunchAssets.xcassets']
+APP_RESOURCES = ['Notdot/LaunchAssets.xcassets', 'Notdot/PrivacyInfo.xcprivacy']
 OTHER_FILES = ['Notdot/Info.plist', 'NotdotWidgets/Info.plist']
 
 objects = []
@@ -57,7 +57,7 @@ file_refs = {}
 for path in sorted(set(APP_SOURCES + WIDGET_SOURCES + TEST_SOURCES + OTHER_FILES + APP_RESOURCES)):
     file_refs[path] = uid('ref', path)
     kind = {'.swift': 'sourcecode.swift', '.plist': 'text.plist.xml',
-            '.xcassets': 'folder.assetcatalog'}[Path(path).suffix]
+            '.xcassets': 'folder.assetcatalog', '.xcprivacy': 'text.xml'}[Path(path).suffix]
     obj(file_refs[path], {'isa': 'PBXFileReference', 'lastKnownFileType': kind, 'path': path, 'sourceTree': '<group>'})
 for name, path in TEST_RESOURCES:
     file_refs[name] = uid('ref', name)
@@ -129,7 +129,7 @@ app_settings = dict(core, **{
     'OTHER_LDFLAGS': '-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++',
     'FRAMEWORK_SEARCH_PATHS': '$(SRCROOT)/build/lib/$(PLATFORM_NAME)',
     'SWIFT_ACTIVE_COMPILATION_CONDITIONS': 'NOTDOT_WAKE',
-    'ASSETCATALOG_COMPILER_APPICON_NAME': '',
+    'ASSETCATALOG_COMPILER_APPICON_NAME': 'AppIcon',
 })
 widget_settings = {
     'PRODUCT_NAME': 'NotdotWidgets', 'PRODUCT_BUNDLE_IDENTIFIER': 'dev.notdot.mobile.prototype.widgets',
