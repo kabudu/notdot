@@ -715,6 +715,9 @@ impl Service {
                 }
                 running.result.clone()
             } else {
+                if calls.pending.contains_key(&id) {
+                    return reused(id);
+                }
                 if calls.in_flight.len() >= MAX_IN_FLIGHT {
                     return failed(id, OpError::Busy);
                 }
@@ -863,6 +866,11 @@ impl Service {
             } else {
                 Err(reused(id))
             };
+        }
+        if state.calls.get(&device.device).is_some_and(|calls| {
+            calls.pending.contains_key(&id) || calls.in_flight.contains_key(&id)
+        }) {
+            return Err(reused(id));
         }
         if state
             .voice
@@ -1162,14 +1170,25 @@ impl Service {
                 reply,
                 sha256,
             } => {
-                if !need(Scope::Converse)
-                    || audio.is_empty()
+                if !need(Scope::Converse) {
+                    return failed(id, OpError::Forbidden);
+                }
+                if audio.is_empty()
                     || audio.len() > voice::MAX_INTERRUPT_BYTES
                     || reply.is_empty()
                     || reply.len() > voice::MAX_INTERRUPT_REPLY_BYTES
                 {
-                    return failed(id, OpError::Forbidden);
+                    return failed(
+                        id,
+                        OpError::BadRequest {
+                            reason: "interruption size".into(),
+                        },
+                    );
                 }
+                let _slot = match self.reserve_interruption(device) {
+                    Ok(slot) => slot,
+                    Err(error) => return failed(id, error),
+                };
                 let samples = audio
                     .into_iter()
                     .flat_map(|byte| [i16::from(byte as i8) * 256; 2])

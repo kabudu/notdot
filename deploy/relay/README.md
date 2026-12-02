@@ -14,7 +14,7 @@ The relay only forwards packets that are already end-to-end encrypted between th
 ```bash
 mkdir -p .local/relay-certs
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 -subj "/CN=localhost" -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" -keyout .local/relay-certs/relay.key -out .local/relay-certs/relay.crt
-chmod 644 .local/relay-certs/relay.key
+chmod 600 .local/relay-certs/relay.key
 (cd deploy/relay && RELAY_CERT_DIR=../../.local/relay-certs docker compose up -d)
 NOTDOT_RELAY_URL=https://localhost:8443 NOTDOT_RELAY_CA=.local/relay-certs/relay.crt cargo test -p notdot-link --features test-relay --test reverse_proxy -- --ignored --test-threads=1
 (cd deploy/relay && RELAY_CERT_DIR=../../.local/relay-certs docker compose down)

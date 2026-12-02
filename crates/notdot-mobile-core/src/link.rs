@@ -384,6 +384,20 @@ impl PhoneLink {
         Ok(route)
     }
 
+    /// Refresh transport paths after the operating system moves the phone to another network.
+    pub async fn network_changed(&self) {
+        let phone = self
+            .state
+            .lock()
+            .await
+            .phone
+            .as_ref()
+            .map(|(phone, _)| phone.clone());
+        if let Some(phone) = phone {
+            phone.network_changed().await;
+        }
+    }
+
     pub async fn route(&self) -> LinkRoute {
         match &self.state.lock().await.link {
             Some(link) if !link.is_closed() => route(link),

@@ -6,6 +6,8 @@ import com.journeyapps.barcodescanner.ScanOptions
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -53,6 +55,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -62,7 +65,13 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.focused
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.toggleableState
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -83,6 +92,13 @@ import uniffi.notdot_mobile_core.SessionEvent
 class MainActivity : ComponentActivity() {
     private var foreground by mutableStateOf(false)
     private var pendingConversation = false
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val networkChanges = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) {
+            lifecycleScope.launch { NotdotState.link?.networkChanged() }
+        }
+    }
+
     private val microphone = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted ->
         if (granted[Manifest.permission.RECORD_AUDIO] == true) VoiceSessionService.start(this)
         else NotdotState.setStatus("Microphone access is off. Turn it on in Settings to talk hands-free.")
@@ -229,6 +245,7 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         foreground = true
+        connectivity.registerDefaultNetworkCallback(networkChanges)
         NotdotState.handle(SessionEvent.AppVisible, permitted())
         // Debug-only unattended test hook: start a session from the visible
         // activity (RECORD_AUDIO must already be granted, e.g. `pm grant`).
@@ -245,6 +262,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         foreground = false
+        connectivity.unregisterNetworkCallback(networkChanges)
         NotdotState.handle(SessionEvent.AppHidden, permitted())
         super.onStop()
     }
@@ -562,10 +580,21 @@ private fun MobileSettings(
 
 @Composable
 private fun SettingsSwitch(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
+    var hasFocus by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .clearAndSetSemantics { contentDescription = label },
+            .onFocusChanged { hasFocus = it.isFocused }
+            .clearAndSetSemantics {
+                contentDescription = label
+                role = Role.Switch
+                focused = hasFocus
+                toggleableState = ToggleableState(checked)
+                onClick {
+                    onCheckedChange(!checked)
+                    true
+                }
+            }
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {

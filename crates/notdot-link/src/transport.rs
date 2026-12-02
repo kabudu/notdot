@@ -33,7 +33,7 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
 
 /// Concurrent request streams one phone may open; more wait in QUIC flow
 /// control, which is the transport-level backpressure.
@@ -45,6 +45,10 @@ pub const APPROVAL_WAIT: Duration = Duration::from_secs(120);
 const SAVED_PORT_ATTEMPTS: u32 = 10;
 const SAVED_PORT_RETRY: Duration = Duration::from_millis(50);
 const CLOSE_OK: u32 = 0;
+const MAX_CONNECTIONS: usize = 64;
+const MAX_PAIRING_CONNECTIONS: usize = 8;
+const MAX_CONNECTIONS_PER_PHONE: usize = 4;
+const INITIAL_REQUEST_WAIT: Duration = Duration::from_secs(10);
 
 fn refusal_code(refusal: Refusal) -> u32 {
     match refusal {
@@ -549,16 +553,31 @@ impl Desktop {
 }
 
 async fn accept_loop(endpoint: Endpoint, state: Arc<DesktopState>) {
+    let connections = Arc::new(Semaphore::new(MAX_CONNECTIONS));
+    let pairing = Arc::new(Semaphore::new(MAX_PAIRING_CONNECTIONS));
     while let Some(incoming) = endpoint.accept().await {
+        let Ok(connection_slot) = connections.clone().try_acquire_owned() else {
+            incoming.refuse();
+            continue;
+        };
+        let pairing = pairing.clone();
         let task_state = state.clone();
         let state = state.clone();
         task_state.spawn(async move {
-            let Ok(connection) = incoming.await else {
+            let _connection_slot = connection_slot;
+            let Ok(Ok(connection)) = tokio::time::timeout(INITIAL_REQUEST_WAIT, incoming).await
+            else {
                 return;
             };
             let peer = device_id(connection.remote_id());
             match connection.alpn() {
-                alpn if alpn == PAIR_ALPN => serve_pairing(connection, peer, state).await,
+                alpn if alpn == PAIR_ALPN => {
+                    let Ok(_pairing_slot) = pairing.try_acquire() else {
+                        connection.close(VarInt::from_u32(CLOSE_OK), b"pairing busy");
+                        return;
+                    };
+                    serve_pairing(connection, peer, state).await;
+                }
                 alpn if alpn == LINK_ALPN => serve_link(connection, peer, state).await,
                 _ => connection.close(VarInt::from_u32(CLOSE_OK), b"unknown protocol"),
             }
@@ -567,13 +586,17 @@ async fn accept_loop(endpoint: Endpoint, state: Arc<DesktopState>) {
 }
 
 async fn serve_pairing(connection: Connection, peer: DeviceId, state: Arc<DesktopState>) {
-    let Ok((mut send, mut recv)) = connection.accept_bi().await else {
+    let Ok(Ok((mut send, mut recv))) =
+        tokio::time::timeout(INITIAL_REQUEST_WAIT, connection.accept_bi()).await
+    else {
         return;
     };
     let reply = async {
-        let request: PairRequest = frame::read(&mut recv)
-            .await?
-            .ok_or(LinkError::BadRequest("empty pairing stream"))?;
+        let request: PairRequest =
+            tokio::time::timeout(INITIAL_REQUEST_WAIT, frame::read(&mut recv))
+                .await
+                .map_err(|_| LinkError::BadRequest("pairing request timed out"))??
+                .ok_or(LinkError::BadRequest("empty pairing stream"))?;
         let now = now_ms(&state.clock);
         let pending = state
             .desk
@@ -648,13 +671,22 @@ async fn serve_link(connection: Connection, peer: DeviceId, state: Arc<DesktopSt
             );
             return;
         }
-        live.entry(peer).or_default().push(connection.clone());
+        let connections = live.entry(peer).or_default();
+        if connections.len() >= MAX_CONNECTIONS_PER_PHONE {
+            drop(live);
+            connection.close(VarInt::from_u32(CLOSE_OK), b"too many connections");
+            return;
+        }
+        connections.push(connection.clone());
     }
     while let Ok((mut send, mut recv)) = connection.accept_bi().await {
         let state = state.clone();
         let connection = connection.clone();
         state.clone().spawn(async move {
-            let Ok(Some(request)) = frame::read::<ClientFrame>(&mut recv).await else {
+            let Ok(Ok(Some(request))) =
+                tokio::time::timeout(INITIAL_REQUEST_WAIT, frame::read::<ClientFrame>(&mut recv))
+                    .await
+            else {
                 return;
             };
             // Re-check on every call: revocation and epochs apply at once.
@@ -1179,6 +1211,11 @@ impl Phone {
 
     pub async fn online(&self) {
         self.endpoint.online().await;
+    }
+
+    /// Tell the transport that a platform-managed network path changed.
+    pub async fn network_changed(&self) {
+        self.endpoint.network_change().await;
     }
 
     /// The phone's identity key, for its platform keystore. The prototype
