@@ -156,7 +156,12 @@ embed = uid('build', 'app', 'embed', 'widgets')
 obj(embed, {'isa': 'PBXBuildFile', 'fileRef': product_refs['widgets'], 'settings': {'ATTRIBUTES': ['RemoveHeadersOnCopy']}})
 script = uid('phase', 'app', 'rust')
 obj(script, {'isa': 'PBXShellScriptBuildPhase', 'buildActionMask': '2147483647', 'files': [], 'inputPaths': [],
-             'name': 'Build Rust core', 'outputPaths': [], 'runOnlyForDeploymentPostprocessing': '0',
+             'name': 'Build Rust core', 'outputPaths': [
+                 '$(SRCROOT)/build/generated/notdot_mobile_core.swift',
+                 '$(SRCROOT)/build/generated/notdot_mobile_coreFFI.h',
+                 '$(SRCROOT)/build/generated/module.modulemap',
+                 '$(SRCROOT)/build/lib/$(PLATFORM_NAME)/libnotdot_mobile_core.a',
+             ], 'runOnlyForDeploymentPostprocessing': '0',
              'shellPath': '/bin/sh', 'shellScript': '"$SRCROOT/scripts/build-core.sh" "$PLATFORM_NAME" "$CONFIGURATION"\n',
              'alwaysOutOfDate': '1'})
 embed_native = uid('phase', 'app', 'embed-native')

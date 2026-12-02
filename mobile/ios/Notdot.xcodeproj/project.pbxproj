@@ -106,6 +106,10 @@
 			);
 			name = "Build Rust core";
 			outputPaths = (
+				"$(SRCROOT)/build/generated/notdot_mobile_core.swift",
+				"$(SRCROOT)/build/generated/notdot_mobile_coreFFI.h",
+				"$(SRCROOT)/build/generated/module.modulemap",
+				"$(SRCROOT)/build/lib/$(PLATFORM_NAME)/libnotdot_mobile_core.a",
 			);
 			runOnlyForDeploymentPostprocessing = "0";
 			shellPath = /bin/sh;
