@@ -235,6 +235,14 @@ private fun Home(
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
     var reduceMotion by remember { mutableStateOf(preferences.getBoolean("reduce_motion", false)) }
+    var interruptReplies by remember { mutableStateOf(preferences.getBoolean("interrupt_replies", false)) }
+    val allowInterruption = interruptReplies && foreground && paired && !settings && !linking && !effects.surface
+    LaunchedEffect(allowInterruption, talking) {
+        val permitted = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.RECORD_AUDIO,
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        TalkPath.allowInterruption(allowInterruption && permitted)
+    }
     val showTask = foreground && paired && !settings && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
     LaunchedEffect(showTask, paired, settings, linking) {
         if (!paired || settings || linking) {
@@ -295,6 +303,11 @@ private fun Home(
                         paired = paired,
                         linkedComputer = { linking = true },
                         permissions = permissions,
+                        interruptReplies = interruptReplies,
+                        setInterruptReplies = {
+                            interruptReplies = it
+                            preferences.edit().putBoolean("interrupt_replies", it).apply()
+                        },
                         reduceMotion = reduceMotion,
                         setReduceMotion = {
                             reduceMotion = it
@@ -355,6 +368,8 @@ private fun MobileSettings(
     paired: Boolean,
     linkedComputer: () -> Unit,
     permissions: () -> Unit,
+    interruptReplies: Boolean,
+    setInterruptReplies: (Boolean) -> Unit,
     reduceMotion: Boolean,
     setReduceMotion: (Boolean) -> Unit,
 ) {
@@ -369,6 +384,16 @@ private fun MobileSettings(
     Text("Voice and wake", style = MaterialTheme.typography.titleMedium)
     Text("Change the reply voice in Settings on your linked computer.")
     Text("Hands-free is in beta. Start it on the Talk tab, then say “${NotdotState.wakePhrase}”. A notification lets you stop it in the background.")
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(value = interruptReplies, role = Role.Switch, onValueChange = setInterruptReplies),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text("Interrupt replies by voice", Modifier.weight(1f))
+        Switch(checked = interruptReplies, onCheckedChange = null)
+    }
+    Text("While a reply is playing on the Talk screen, say “Stop” or start a correction with “Actually…”.")
     HorizontalDivider()
     Text("Appearance", style = MaterialTheme.typography.titleMedium)
     Row(

@@ -53,6 +53,14 @@ pub enum Op {
     ListNotes {},
     ReadSettings {},
     ReadTaskStatus {},
+    /// Check a short utterance heard over a reply before replacing it.
+    ProbeInterruption {
+        #[serde(with = "crate::b64_chunk")]
+        audio: Vec<u8>,
+        reply: String,
+        #[serde(with = "crate::b64_32")]
+        sha256: [u8; 32],
+    },
     /// Compare-and-set against the desktop's settings revision.
     StageSetting {
         key: String,

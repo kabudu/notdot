@@ -12,6 +12,7 @@ import uniffi.notdot_mobile_core.LinkRoute
 import uniffi.notdot_mobile_core.MobileException
 import uniffi.notdot_mobile_core.PhoneLink
 import uniffi.notdot_mobile_core.RequestCapture
+import uniffi.notdot_mobile_core.SpokenInterruption
 import uniffi.notdot_mobile_core.VoiceReplyListener
 import uniffi.notdot_mobile_core.VoiceTurnResult
 import uniffi.notdot_mobile_core.newRequestId
@@ -22,6 +23,11 @@ interface VoiceTurnClient {
     suspend fun ensureConnected()
     suspend fun turn(requestId: String, pcm16: ByteArray, listener: VoiceReplyListener): VoiceTurnResult
     suspend fun cancel(requestId: String)
+    suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String): SpokenInterruption = SpokenInterruption.IGNORE
+    suspend fun replace(previous: String, id: String, pcm: ByteArray, listener: VoiceReplyListener): VoiceTurnResult {
+        cancel(previous)
+        return turn(id, pcm, listener)
+    }
     suspend fun beginUpload(requestId: String): LiveVoiceUpload? = null
 }
 
@@ -105,6 +111,12 @@ class PhoneLinkClient(private val link: () -> PhoneLink?) : VoiceTurnClient {
         )
         return outcome.getOrThrow()
     }
+    override suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String) =
+        current().probeVoiceInterruption(id, pcm, reply)
+
+    override suspend fun replace(previous: String, id: String, pcm: ByteArray, listener: VoiceReplyListener) =
+        current().replaceVoice(previous, id, pcm, listener)
+
     override suspend fun cancel(requestId: String) {
         current().cancelVoice(requestId)
     }
@@ -138,6 +150,9 @@ class VoiceTurns(
     @Volatile private var capture: RequestCapture? = null
     @Volatile private var job: Job? = null
     @Volatile private var requestId: String? = null
+
+    private var replyId: String? = null
+    private var replyText = ""
 
     private class LiveCapture(val id: String, val chunks: Channel<ByteArray>, val worker: Deferred<LiveVoiceUpload?>) {
         var offset = 0u
@@ -226,14 +241,29 @@ class VoiceTurns(
         return LiveCapture(id, chunks, worker)
     }
 
-    private fun send(pcm16: ByteArray, trailingSilenceMs: UInt, liveCapture: LiveCapture?) {
-        val id = liveCapture?.id ?: newRequestId()
+    private fun send(
+        pcm16: ByteArray,
+        trailingSilenceMs: UInt,
+        liveCapture: LiveCapture?,
+        id: String = liveCapture?.id ?: newRequestId(),
+        previous: String? = null,
+    ) {
         requestId = id
+        replyId = id
+        replyText = ""
         ui(VoiceUi.Connecting(trailingSilenceMs))
         val listener = object : VoiceReplyListener {
             override fun heard(text: String) { if (requestId == id) ui(VoiceUi.Heard(text)) }
-            override fun replyText(text: String) { if (requestId == id) ui(VoiceUi.Replying(text)) }
-            override fun replyClip(clip: UInt, mime: String, audio: ByteArray) { if (requestId == id) sink.play(clip, mime, audio) }
+            override fun replyText(text: String) {
+                synchronized(this@VoiceTurns) {
+                    if (requestId != id) return
+                    replyText = "$replyText $text".takeLast(3000)
+                    ui(VoiceUi.Replying(text))
+                }
+            }
+            override fun replyClip(clip: UInt, mime: String, audio: ByteArray) {
+                synchronized(this@VoiceTurns) { if (requestId == id) sink.play(clip, mime, audio) }
+            }
             override fun reconnecting(attempt: UInt) { if (requestId == id) ui(VoiceUi.Reconnecting(attempt)) }
         }
         job = scope.launch {
@@ -251,14 +281,39 @@ class VoiceTurns(
                     client.ensureConnected()
                     if (requestId != id) return@launch
                     ui(VoiceUi.Sending)
-                    client.turn(id, pcm16, listener).toVoiceUi()
+                    (if (previous != null) client.replace(previous, id, pcm16, listener)
+                    else client.turn(id, pcm16, listener)).toVoiceUi()
                 }
             } catch (e: MobileException) {
                 VoiceUi.Failed(e.plain())
             }
-            if (requestId == id) {
-                requestId = null
-                ui(outcome)
+            synchronized(this@VoiceTurns) {
+                if (requestId == id) {
+                    requestId = null
+                    ui(outcome)
+                }
+            }
+        }
+    }
+
+    suspend fun interrupt(pcm: ByteArray, allowed: () -> Boolean) {
+        val (previous, spoken) = synchronized(this) {
+            (replyId ?: return) to replyText
+        }
+        if (!allowed() || spoken.isBlank()) return
+        val id = newRequestId()
+        val decision = try { client.probeInterrupt(id, pcm, spoken) } catch (_: MobileException) { return }
+        synchronized(this) {
+            if (replyId != previous || !allowed() || decision == SpokenInterruption.IGNORE) return
+            requestId = null
+            replyId = null
+            replyText = ""
+            sink.stopAll()
+            if (decision == SpokenInterruption.STOP) {
+                scope.launch { runCatching { client.cancel(previous) } }
+                ui(VoiceUi.Finished(VoiceTurnResult("", "", true)))
+            } else {
+                send(pcm, 0u, null, id, previous)
             }
         }
     }
@@ -279,8 +334,11 @@ class VoiceTurns(
         live?.abandon()
         live = null
         sink.stopAll()
-        val id = requestId ?: return
+        val id = replyId
+        replyId = null
+        replyText = ""
         requestId = null
+        if (id == null) return
         scope.launch { runCatching { client.cancel(id) } }
     }
 }

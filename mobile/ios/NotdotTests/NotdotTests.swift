@@ -413,6 +413,7 @@ final class VoiceTurnsTests: XCTestCase {
 
     private final class FakeClient: VoiceTurnClient, @unchecked Sendable {
         let lock = NSLock()
+        var decision = SpokenInterruption.ignore
         var sent: [Data] = []
         var cancelled: [String] = []
         let hold: Bool
@@ -433,6 +434,10 @@ final class VoiceTurnsTests: XCTestCase {
             listener.replyText(text: "The build is nearly done.")
             listener.replyClip(clip: 1, mime: "audio/mpeg", audio: Data([3]))
             return VoiceTurnResult(heard: "what's still running?", reply: "Two tasks are running. The build is nearly done.", cancelled: false)
+        }
+        func probeInterrupt(id: String, pcm: Data, reply: String) async throws -> SpokenInterruption {
+            XCTAssertTrue(reply.contains("Two tasks are running."))
+            return lock.withLock { decision }
         }
         func cancel(requestId: String) async { lock.withLock { cancelled.append(requestId) } }
     }
@@ -488,6 +493,23 @@ final class VoiceTurnsTests: XCTestCase {
         client.lock.withLock { client.release }?.resume()
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(sink.lock.withLock { sink.played }, [0], "a cancelled turn's later clips never play")
+    }
+
+    func testSpokenStopDropsQueuedAudioButAnIgnoredProbeDoesNot() async throws {
+        let client = FakeClient(hold: true), sink = Sink(), seen = Seen()
+        let turns = VoiceTurns(client: client, sink: sink, ui: { seen.add($0) })
+        turns.wake()
+        feed(turns, tone(ms: 1500, amplitude: 0.2) + tone(ms: 1000, amplitude: 0.0006))
+        try await wait("first clip") { !sink.lock.withLock { sink.played }.isEmpty }
+        try await wait("held") { client.lock.withLock { client.release } != nil }
+        await turns.interrupt(Data([1, 2])) { true }
+        XCTAssertTrue(turns.busy)
+        client.lock.withLock { client.decision = .stop }
+        await turns.interrupt(Data([1, 2])) { true }
+        try await wait("cancelled") { !client.lock.withLock { client.cancelled }.isEmpty }
+        client.lock.withLock { client.release }?.resume()
+        try await wait("stopped") { seen.snapshot.contains(.finished(cancelled: true, hasReply: false)) }
+        XCTAssertEqual(sink.lock.withLock { sink.played }, [0])
     }
 
     func testUnconfirmedDesktopTranscriptEndsAsNothingHeard() async throws {

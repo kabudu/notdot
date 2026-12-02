@@ -10,6 +10,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.notdot_mobile_core.MobileException
+import uniffi.notdot_mobile_core.SpokenInterruption
 import uniffi.notdot_mobile_core.VoiceReplyListener
 import uniffi.notdot_mobile_core.VoiceTurnResult
 import java.util.Collections
@@ -33,7 +34,12 @@ class VoiceTurnsTest {
     private class FakeClient(val hold: CompletableDeferred<Unit>? = null, val confirmed: Boolean = true) : VoiceTurnClient {
         val sent = Collections.synchronizedList(mutableListOf<ByteArray>())
         val cancelled = Collections.synchronizedList(mutableListOf<String>())
+        var decision = SpokenInterruption.IGNORE
         val done = CompletableDeferred<Unit>()
+        override suspend fun probeInterrupt(id: String, pcm: ByteArray, reply: String): SpokenInterruption {
+            assertTrue(reply.contains("Two tasks are running."))
+            return decision
+        }
         override suspend fun ensureConnected() {}
         override suspend fun turn(requestId: String, pcm16: ByteArray, listener: VoiceReplyListener): VoiceTurnResult {
             sent.add(pcm16)
@@ -99,6 +105,32 @@ class VoiceTurnsTest {
         assertEquals(1, client.cancelled.size)
         assertEquals("a cancelled turn's later clips never play", listOf(0u), sink.played.toList())
         assertTrue(sink.stops >= 1)
+    }
+
+    @Test
+    fun spokenStopDropsQueuedAudioButAnIgnoredOrStaleProbeDoesNot() = runBlocking {
+        val hold = CompletableDeferred<Unit>()
+        val client = FakeClient(hold)
+        val sink = Sink()
+        val ended = CompletableDeferred<VoiceUi.Finished>()
+        val turns = VoiceTurns(client, sink, CoroutineScope(SupervisorJob() + Dispatchers.Default)) {
+            if (it is VoiceUi.Finished) ended.complete(it)
+        }
+        turns.wake()
+        val speech = tone(1500, 6000.0) + tone(1000, 20.0)
+        feed(turns, speech)
+        withTimeout(5_000) { while (sink.played.isEmpty()) kotlinx.coroutines.delay(10) }
+        turns.interrupt(speech) { true }
+        assertTrue(turns.busy)
+        client.decision = SpokenInterruption.STOP
+        var visible = true
+        turns.interrupt(speech) { visible.also { visible = false } }
+        assertTrue(turns.busy)
+        turns.interrupt(speech) { true }
+        assertTrue(withTimeout(5_000) { ended.await() }.result.cancelled)
+        hold.complete(Unit)
+        withTimeout(5_000) { client.done.await() }
+        assertEquals(listOf(0u), sink.played.toList())
     }
 
     @Test

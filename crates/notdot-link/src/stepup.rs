@@ -89,6 +89,16 @@ pub fn op_bytes(op: &crate::protocol::Op) -> Vec<u8> {
             out.extend_from_slice(sha256);
         }
         Op::ReadTaskStatus {} => out.push(12),
+        Op::ProbeInterruption {
+            audio,
+            reply,
+            sha256,
+        } => {
+            out.push(13);
+            field(&mut out, audio);
+            field(&mut out, reply.as_bytes());
+            out.extend_from_slice(sha256);
+        }
     }
     out
 }

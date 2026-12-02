@@ -6,6 +6,16 @@ protocol VoiceTurnClient: Sendable {
     func ensureConnected() async throws
     func turn(requestId: String, pcm16: Data, listener: VoiceReplyListener) async throws -> VoiceTurnResult
     func cancel(requestId: String) async
+    func probeInterrupt(id: String, pcm: Data, reply: String) async throws -> SpokenInterruption
+    func replace(previous: String, id: String, pcm: Data, listener: VoiceReplyListener) async throws -> VoiceTurnResult
+}
+
+extension VoiceTurnClient {
+    func probeInterrupt(id: String, pcm: Data, reply: String) async throws -> SpokenInterruption { .ignore }
+    func replace(previous: String, id: String, pcm: Data, listener: VoiceReplyListener) async throws -> VoiceTurnResult {
+        await cancel(requestId: previous)
+        return try await turn(requestId: id, pcm16: pcm, listener: listener)
+    }
 }
 
 /// Plays reply clips in order; `stopAll` drops anything queued or playing.
@@ -34,6 +44,14 @@ struct PhoneLinkClient: VoiceTurnClient, @unchecked Sendable {
         guard let link = await link() else { throw MobileError.Offline(detail: "Link this phone to your computer first.") }
         return try await link.voiceTurn(requestId: requestId, pcm16: pcm16, listener: listener)
     }
+    func probeInterrupt(id: String, pcm: Data, reply: String) async throws -> SpokenInterruption {
+        guard let link = await link() else { return .ignore }
+        return try await link.probeVoiceInterruption(requestId: id, pcm16: pcm, reply: reply)
+    }
+    func replace(previous: String, id: String, pcm: Data, listener: VoiceReplyListener) async throws -> VoiceTurnResult {
+        guard let link = await link() else { throw MobileError.Offline(detail: "Link this phone to your computer first.") }
+        return try await link.replaceVoice(previous: previous, requestId: id, pcm16: pcm, listener: listener)
+    }
     func cancel(requestId: String) async {
         _ = try? await link()?.cancelVoice(requestId: requestId)
     }
@@ -60,6 +78,8 @@ final class VoiceTurns: @unchecked Sendable {
     private let lock = NSLock()
     private var capture: RequestCapture?
     private var requestId: String?
+    private var replyId: String?
+    private var replyText = ""
 
     init(client: VoiceTurnClient, sink: ReplySink, ui: @escaping @Sendable (VoiceUi) -> Void) {
         self.client = client
@@ -91,8 +111,8 @@ final class VoiceTurns: @unchecked Sendable {
         case .done, .tooLong:
             capture = nil
             let pcm = current.takePcm16()
-            lock.unlock()
             send(pcm)
+            lock.unlock()
         case .noSpeech:
             capture = nil
             lock.unlock()
@@ -102,16 +122,24 @@ final class VoiceTurns: @unchecked Sendable {
         }
     }
 
-    private func send(_ pcm16: Data) {
-        let id = newRequestId()
-        lock.withLock { requestId = id }
+    /// Call with the lock held.
+    private func send(_ pcm16: Data, id: String = newRequestId(), previous: String? = nil) {
+        requestId = id
+        replyId = id
+        replyText = ""
         ui(.sending)
         let listener = Listener(owner: self, id: id)
         Task.detached { [client, weak self] in
             var outcome: VoiceUi
             do {
                 try await client.ensureConnected()
-                let result = try await client.turn(requestId: id, pcm16: pcm16, listener: listener)
+                guard self?.isCurrent(id) == true else { return }
+                let result: VoiceTurnResult
+                if let previous {
+                    result = try await client.replace(previous: previous, id: id, pcm: pcm16, listener: listener)
+                } else {
+                    result = try await client.turn(requestId: id, pcm16: pcm16, listener: listener)
+                }
                 if !result.cancelled && result.heard.isEmpty {
                     outcome = .nothingHeard("I didn't hear a request. Tap and try speaking again.")
                 } else {
@@ -121,17 +149,39 @@ final class VoiceTurns: @unchecked Sendable {
                 outcome = .failed(plainDetail(error))
             }
             guard let self else { return }
-            let current = self.lock.withLock { () -> Bool in
-                guard self.requestId == id else { return false }
+            self.lock.withLock {
+                guard self.requestId == id else { return }
                 self.requestId = nil
-                return true
+                self.ui(outcome)
             }
-            if current { self.ui(outcome) }
         }
     }
 
+    private func isCurrent(_ id: String) -> Bool { lock.withLock { requestId == id } }
+
     fileprivate func deliver(_ id: String, _ action: () -> Void) {
-        if lock.withLock({ requestId == id }) { action() }
+        lock.withLock { if requestId == id { action() } }
+    }
+
+    func interrupt(_ pcm: Data, allowed: @Sendable () -> Bool) async {
+        let (previous, spoken) = lock.withLock { (replyId, replyText) }
+        guard let previous, !spoken.isEmpty, allowed() else { return }
+        let id = newRequestId()
+        guard let decision = try? await client.probeInterrupt(id: id, pcm: pcm, reply: spoken),
+              decision != .ignore else { return }
+        lock.withLock {
+            guard replyId == previous, allowed() else { return }
+            replyId = nil
+            replyText = ""
+            requestId = nil
+            sink.stopAll()
+            if decision == .stop {
+                Task.detached { [client] in await client.cancel(requestId: previous) }
+                ui(.finished(cancelled: true, hasReply: false))
+            } else {
+                send(pcm, id: id, previous: previous)
+            }
+        }
     }
 
     /// Stop: drop the capture, stop playback, and cancel the turn there too.
@@ -143,8 +193,11 @@ final class VoiceTurns: @unchecked Sendable {
     private func cancelCurrent() {
         capture = nil
         sink.stopAll()
-        guard let id = requestId else { return }
+        let previous = replyId
+        replyId = nil
+        replyText = ""
         requestId = nil
+        guard let id = previous else { return }
         Task.detached { [client] in await client.cancel(requestId: id) }
     }
 
@@ -153,7 +206,13 @@ final class VoiceTurns: @unchecked Sendable {
         let id: String
         init(owner: VoiceTurns, id: String) { self.owner = owner; self.id = id }
         func heard(text: String) { owner?.deliver(id) { owner?.ui(.heard(text)) } }
-        func replyText(text: String) { owner?.deliver(id) { owner?.ui(.replying(text)) } }
+        func replyText(text: String) {
+            guard let owner else { return }
+            owner.deliver(id) {
+                owner.replyText = String((owner.replyText + " " + text).suffix(3000))
+                owner.ui(.replying(text))
+            }
+        }
         func replyClip(clip: UInt32, mime: String, audio: Data) { owner?.deliver(id) { owner?.sink.play(clip: clip, mime: mime, audio: audio) } }
         func reconnecting(attempt: UInt32) { owner?.deliver(id) { owner?.ui(.reconnecting(attempt)) } }
     }

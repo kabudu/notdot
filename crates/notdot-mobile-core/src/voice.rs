@@ -51,9 +51,11 @@ struct Capture {
     silence: usize,
     waited: usize,
     state: CaptureState,
+    max_samples: usize,
+    end_pause_ms: u32,
 }
 impl Capture {
-    fn new() -> Self {
+    fn new(max_samples: usize, end_pause_ms: u32) -> Self {
         Self {
             gate: VoiceGate::default(),
             rate: 0,
@@ -66,6 +68,8 @@ impl Capture {
             silence: 0,
             waited: 0,
             state: CaptureState::Waiting,
+            max_samples,
+            end_pause_ms,
         }
     }
     /// Resample float audio at `rate` to 16 kHz PCM16 (linear; speech only
@@ -127,7 +131,7 @@ impl Capture {
                 }
             }
             CaptureState::Speaking => {
-                let room = (REQUEST_RATE * MAX_REQUEST_SECONDS) as usize - self.pcm.len();
+                let room = self.max_samples.saturating_sub(self.pcm.len());
                 self.pcm
                     .extend_from_slice(&packet[..packet.len().min(room)]);
                 if voiced {
@@ -136,7 +140,7 @@ impl Capture {
                 } else {
                     self.silence += packet.len();
                 }
-                if Self::ms(self.silence) >= END_PAUSE_MS {
+                if Self::ms(self.silence) >= self.end_pause_ms {
                     self.state = if Self::ms(self.speech) >= MIN_SPEECH_MS {
                         // Keep a little of the pause, not all of it.
                         let trim = self.silence.saturating_sub((REQUEST_RATE / 5) as usize);
@@ -149,7 +153,7 @@ impl Capture {
                         self.silence = 0;
                         CaptureState::Waiting
                     };
-                } else if self.pcm.len() >= (REQUEST_RATE * MAX_REQUEST_SECONDS) as usize {
+                } else if self.pcm.len() >= self.max_samples {
                     self.state = CaptureState::TooLong;
                 }
             }
@@ -166,7 +170,18 @@ pub struct RequestCapture(Mutex<Capture>);
 impl RequestCapture {
     #[uniffi::constructor]
     pub fn new() -> std::sync::Arc<Self> {
-        std::sync::Arc::new(Self(Mutex::new(Capture::new())))
+        std::sync::Arc::new(Self(Mutex::new(Capture::new(
+            (REQUEST_RATE * MAX_REQUEST_SECONDS) as usize,
+            END_PAUSE_MS,
+        ))))
+    }
+
+    #[uniffi::constructor]
+    pub fn interruption() -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self(Mutex::new(Capture::new(
+            4 * REQUEST_RATE as usize,
+            500,
+        ))))
     }
 
     /// Feed little-endian PCM16 at 16 kHz. Audio after the request ended is
@@ -261,7 +276,7 @@ impl RequestCapture {
         } else {
             Vec::new()
         };
-        *c = Capture::new();
+        *c = Capture::new(c.max_samples, c.end_pause_ms);
         out
     }
 }

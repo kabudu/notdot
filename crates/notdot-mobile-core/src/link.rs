@@ -44,6 +44,13 @@ pub struct PhoneTaskStatus {
     pub detail: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, uniffi::Enum)]
+pub enum SpokenInterruption {
+    Ignore,
+    Stop,
+    Replace,
+}
+
 fn link_error(detail: &str) -> MobileError {
     MobileError::Link {
         detail: detail.into(),
@@ -555,7 +562,7 @@ impl PhoneLink {
                 ));
             }
         };
-        self.receive_voice_turn(upload.request_id.clone(), pcm16, listener, first)
+        self.receive_voice_turn(upload.request_id.clone(), pcm16, listener, first, false)
             .await
     }
 
@@ -572,7 +579,61 @@ impl PhoneLink {
         pcm16: Vec<u8>,
         listener: Arc<dyn VoiceReplyListener>,
     ) -> Result<VoiceTurnResult, MobileError> {
-        self.receive_voice_turn(request_id, pcm16, listener, None)
+        self.receive_voice_turn(request_id, pcm16, listener, None, false)
+            .await
+    }
+
+    pub async fn probe_voice_interruption(
+        &self,
+        request_id: String,
+        pcm16: Vec<u8>,
+        reply: String,
+    ) -> Result<SpokenInterruption, MobileError> {
+        use sha2::{Digest, Sha256};
+        let id = parse_id(&request_id)?;
+        if pcm16.len() < 4
+            || pcm16.len() > notdot_link::voice::MAX_INTERRUPT_BYTES * 4
+            || !pcm16.len().is_multiple_of(2)
+        {
+            return Ok(SpokenInterruption::Ignore);
+        }
+        let end = reply.floor_char_boundary(
+            reply
+                .len()
+                .min(notdot_link::voice::MAX_INTERRUPT_REPLY_BYTES),
+        );
+        let audio = pcm16
+            .chunks_exact(4)
+            .map(|samples| {
+                let a = i32::from(i16::from_le_bytes([samples[0], samples[1]]));
+                let b = i32::from(i16::from_le_bytes([samples[2], samples[3]]));
+                ((a + b) / 512) as i8 as u8
+            })
+            .collect();
+        let op = Op::ProbeInterruption {
+            audio,
+            reply: reply[..end].chars().filter(|c| !c.is_control()).collect(),
+            sha256: Sha256::digest(&pcm16).into(),
+        };
+        match self.call(id, op).await? {
+            ServerFrame::Done { result, .. } => Ok(match result["decision"].as_str() {
+                Some("stop") => SpokenInterruption::Stop,
+                Some("replace") => SpokenInterruption::Replace,
+                _ => SpokenInterruption::Ignore,
+            }),
+            other => Err(voice_refused(other)),
+        }
+    }
+
+    pub async fn replace_voice(
+        &self,
+        previous: String,
+        request_id: String,
+        pcm16: Vec<u8>,
+        listener: Arc<dyn VoiceReplyListener>,
+    ) -> Result<VoiceTurnResult, MobileError> {
+        self.cancel_voice(previous).await?;
+        self.receive_voice_turn(request_id, pcm16, listener, None, true)
             .await
     }
 }
@@ -584,6 +645,7 @@ impl PhoneLink {
         pcm16: Vec<u8>,
         listener: Arc<dyn VoiceReplyListener>,
         mut first: Option<notdot_link::transport::VoiceReplies>,
+        replacing: bool,
     ) -> Result<VoiceTurnResult, MobileError> {
         let id = parse_id(&request_id)?;
         if pcm16.is_empty() || !pcm16.len().is_multiple_of(2) {
@@ -593,7 +655,15 @@ impl PhoneLink {
         }
         let mut reply = ReplyState::default();
         let mut attempt = 0u32;
+        let mut busy_retries = 0;
         loop {
+            if replacing && self.cancel_wanted(id).await {
+                return Ok(VoiceTurnResult {
+                    heard: reply.heard,
+                    reply: reply.text,
+                    cancelled: true,
+                });
+            }
             // Release the lock before reconnecting, which takes it again.
             let current = self.state.lock().await.link.clone();
             let link = match current {
@@ -618,6 +688,13 @@ impl PhoneLink {
                 Err(error) => Err(error),
             };
             match outcome {
+                Ok(Some(ServerFrame::Failed {
+                    error: OpError::Busy,
+                    ..
+                })) if replacing && busy_retries < 12 => {
+                    busy_retries += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(125)).await;
+                }
                 Ok(Some(ServerFrame::Done { result, .. })) => {
                     return Ok(VoiceTurnResult {
                         heard: result["heard"].as_str().unwrap_or(&reply.heard).to_owned(),
@@ -2129,6 +2206,108 @@ mod tests {
                 clips < 6,
                 "stopped before the reply finished ({clips} clips)"
             );
+            phone.disconnect().await;
+            desktop.close().await;
+        })
+        .await;
+    }
+
+    #[cfg(feature = "wake")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spoken_interruptions_ignore_echo_stop_and_replace_without_a_second_transcript() {
+        within(async {
+            let desktop = desktop().await;
+            let backend = desktop.service().synthetic().unwrap();
+            backend.set_voice(notdot_link::voice::SyntheticVoice {
+                sentences: 4,
+                step: Duration::from_millis(160),
+                clip_samples: 200,
+            });
+            let phone = PhoneLink::new();
+            pair(&desktop, &phone, "owner").await;
+            phone.connect(false).await.unwrap();
+
+            let original_id = new_request_id();
+            let recorder = Arc::new(Recorder::default());
+            let turn = {
+                let (phone, id, recorder) = (phone.clone(), original_id.clone(), recorder.clone());
+                tokio::spawn(
+                    async move { phone.voice_turn(id, captured_request(), recorder).await },
+                )
+            };
+            recorder.heard.notified().await;
+            let reply = "Synthetic sentence 1. You can say stop.".to_owned();
+            let candidate = captured_request();
+            for heard in [
+                "",
+                "can you hear me",
+                "stop",
+                "Actually, synthetic sentence one",
+            ] {
+                backend.set_interruption(heard);
+                let context = if heard.starts_with("Actually") {
+                    "Listen to the synthetic sentence one.".to_owned()
+                } else {
+                    reply.clone()
+                };
+                assert_eq!(
+                    phone
+                        .probe_voice_interruption(new_request_id(), candidate.clone(), context)
+                        .await
+                        .unwrap(),
+                    SpokenInterruption::Ignore,
+                    "{heard}"
+                );
+            }
+            assert!(!turn.is_finished());
+            backend.set_interruption("Please stop");
+            assert_eq!(
+                phone
+                    .probe_voice_interruption(
+                        new_request_id(),
+                        candidate.clone(),
+                        "A reply is playing.".into()
+                    )
+                    .await
+                    .unwrap(),
+                SpokenInterruption::Stop
+            );
+            assert!(phone.cancel_voice(original_id).await.unwrap());
+            assert!(turn.await.unwrap().unwrap().cancelled);
+
+            let original_id = new_request_id();
+            let recorder = Arc::new(Recorder::default());
+            let turn = {
+                let (phone, id, recorder) = (phone.clone(), original_id.clone(), recorder.clone());
+                tokio::spawn(
+                    async move { phone.voice_turn(id, captured_request(), recorder).await },
+                )
+            };
+            recorder.heard.notified().await;
+            let replacement = new_request_id();
+            let correction = "Actually, tell me about the Moon";
+            backend.set_interruption(correction);
+            assert_eq!(
+                phone
+                    .probe_voice_interruption(replacement.clone(), candidate.clone(), reply)
+                    .await
+                    .unwrap(),
+                SpokenInterruption::Replace
+            );
+            backend.set_interruption("ignore this different transcript");
+            let result = phone
+                .replace_voice(
+                    original_id,
+                    replacement,
+                    candidate,
+                    Arc::new(Recorder::default()),
+                )
+                .await
+                .unwrap();
+            assert!(turn.await.unwrap().unwrap().cancelled);
+            assert_eq!(result.heard, correction);
+            assert!(!result.cancelled);
+            assert_eq!(backend.voice_turns(), 3);
             phone.disconnect().await;
             desktop.close().await;
         })

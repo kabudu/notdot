@@ -19,6 +19,13 @@ again for up to six seconds once each reply has finished playing. Say “That’
 all”, use Stop, or leave the screen to end the session. This is a foreground
 mode and is separate from hands-free wake listening.
 
+To interrupt a reply, turn on **Settings → Voice and wake → Interrupt replies
+by voice**. While a reply plays on the Talk screen, say “Stop” to end it or
+“Actually…” followed by your correction. The phone uses echo cancellation
+and sends a short candidate to your linked computer for speech recognition.
+The computer uses your existing transcription provider. You can also tap
+Stop during playback.
+
 ## Task updates
 
 When the paired computer reports a tracked task, the mobile home screen shows

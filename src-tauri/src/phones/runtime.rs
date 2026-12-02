@@ -765,6 +765,22 @@ impl Backend for AppBackend {
             )
         })
     }
+    fn recognise_interruption(
+        &self,
+        profile: String,
+        audio: VoiceAudio,
+    ) -> BoxFuture<Result<String, OpError>> {
+        use super::voice::DesktopVoice as _;
+        let state = self.state();
+        Box::pin(async move {
+            let voice = super::voice::AppVoice {
+                state: state?,
+                profile: ProfileId::parse(&profile).map_err(|_| OpError::Forbidden)?,
+                request_id: uuid::Uuid::new_v4().to_string(),
+            };
+            voice.transcribe(&audio).await.map_err(unavailable)
+        })
+    }
     fn voice_turn(
         &self,
         profile: String,

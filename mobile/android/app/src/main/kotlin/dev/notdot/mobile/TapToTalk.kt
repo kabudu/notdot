@@ -4,9 +4,14 @@ import android.annotation.SuppressLint
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import uniffi.notdot_mobile_core.CaptureState
+import uniffi.notdot_mobile_core.RequestCapture
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import uniffi.notdot_mobile_core.VoiceTurnResult
@@ -118,6 +123,69 @@ object TalkPath {
     }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tap: TapToTalk? = null
+    private var playing = false
+    private var turns: VoiceTurns? = null
+    @Volatile private var interruptionEnabled = false
+    @Volatile private var interruption: AtomicBoolean? = null
+    private val probing = AtomicBoolean(false)
+    @Volatile private var interruptionEpoch = 0
+
+    fun allowInterruption(enabled: Boolean) {
+        if (interruptionEnabled && !enabled) interruptionEpoch++
+        interruptionEnabled = enabled
+        updateInterruption()
+    }
+
+    private fun updateInterruption() {
+        if (!interruptionEnabled || !playing) {
+            interruption?.set(false)
+            return
+        }
+        val controller = turns ?: return
+        if (interruption != null) return
+        val recording = AtomicBoolean(true)
+        val epoch = interruptionEpoch
+        interruption = recording
+        scope.launch {
+            try {
+                if (!recording.get()) return@launch
+                val mic = microphone(echo = true) ?: return@launch
+                try {
+                    val packet = ByteArray(640)
+                    RequestCapture.interruption().use { capture ->
+                        while (recording.get()) {
+                            val count = mic.read(packet)
+                            if (count <= 0 || !recording.get()) break
+                            if (probing.get()) continue
+                            when (capture.pushPcm16(packet.copyOf(count))) {
+                                CaptureState.DONE -> {
+                                    val pcm = capture.takePcm16()
+                                    probing.set(true)
+                                    scope.launch {
+                                        try {
+                                            controller.interrupt(pcm) { interruptionEnabled && interruptionEpoch == epoch }
+                                        } finally {
+                                            probing.set(false)
+                                            main.post { armFollowUp() }
+                                        }
+                                    }
+                                }
+                                CaptureState.TOO_LONG, CaptureState.NO_SPEECH -> { capture.takePcm16() }
+                                else -> Unit
+                            }
+                        }
+                    }
+                } finally {
+                    mic.close()
+                }
+            } finally {
+                main.post {
+                    if (interruption === recording) interruption = null
+                    armFollowUp()
+                }
+            }
+        }
+    }
 
     // The activity calls these on the main thread. Playback and turn callbacks
     // also post to it, so no callback schedules a capture while holding a lock.
@@ -138,6 +206,7 @@ object TalkPath {
     }
 
     fun hidden() {
+        allowInterruption(false)
         val path = get()
         val wasListening = path.state == TalkState.LISTENING
         endConversation()
@@ -154,7 +223,7 @@ object TalkPath {
     }
 
     private fun armFollowUp() {
-        if (_conversation.value && replyFinished && get().state == TalkState.IDLE) {
+        if (_conversation.value && replyFinished && interruption == null && !probing.get() && get().state == TalkState.IDLE) {
             replyFinished = false
             main.postDelayed(followUp, 600)
         }
@@ -170,7 +239,12 @@ object TalkPath {
                 val elapsed = android.os.SystemClock.elapsedRealtime() - endedAt
                 android.util.Log.i("notdot.turn", "last_speech_to_playback_start_ms=$elapsed")
             }
-        }) { main.post { self?.changed(); armFollowUp() } }
+        }) { active -> main.post {
+            playing = active
+            updateInterruption()
+            self?.changed()
+            armFollowUp()
+        } }
         val turns = VoiceTurns(PhoneLinkClient { NotdotState.link }, player, scope) { ui ->
             when (ui) {
                 VoiceUi.Listening -> lastSpeechAt.set(0)
@@ -208,7 +282,8 @@ object TalkPath {
                 }
             }
         }
-        TapToTalk(turns, ::microphone, { player.playing }, { state ->
+        this.turns = turns
+        TapToTalk(turns, { microphone() }, { player.playing }, { state ->
             _state.value = state
             if (state == TalkState.IDLE) main.post { armFollowUp() }
         }).also {
@@ -218,20 +293,27 @@ object TalkPath {
     }
 
     @SuppressLint("MissingPermission") // the caller checks RECORD_AUDIO first
-    private fun microphone(): PcmSource? {
+    private fun microphone(echo: Boolean = false): PcmSource? {
         val rate = 16_000
         val min = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
         if (min <= 0) return null
         val record = try {
             AudioRecord(
-                MediaRecorder.AudioSource.VOICE_RECOGNITION, rate, AudioFormat.CHANNEL_IN_MONO,
+                if (echo) MediaRecorder.AudioSource.VOICE_COMMUNICATION else MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                rate, AudioFormat.CHANNEL_IN_MONO,
                 AudioFormat.ENCODING_PCM_16BIT, maxOf(min, rate * 2 / 2),
             )
         } catch (_: RuntimeException) {
             return null
         }
+        var canceller: AcousticEchoCanceler? = null
         return try {
             check(record.state == AudioRecord.STATE_INITIALIZED)
+            if (echo) {
+                val effect = AcousticEchoCanceler.create(record.audioSessionId) ?: error("Echo cancellation is unavailable")
+                canceller = effect
+                check(effect.setEnabled(true) == 0 && effect.enabled)
+            }
             record.startRecording()
             check(record.recordingState == AudioRecord.RECORDSTATE_RECORDING)
             object : PcmSource {
@@ -239,10 +321,12 @@ object TalkPath {
                     try { record.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING) } catch (_: IllegalStateException) { -1 }
                 override fun close() {
                     runCatching { record.stop() }
+                    canceller?.release()
                     record.release()
                 }
             }
         } catch (_: RuntimeException) {
+            canceller?.release()
             record.release()
             null
         }

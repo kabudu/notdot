@@ -23,6 +23,10 @@ final class AppModel: ObservableObject {
 
     private let session: VoiceSession
     private let capture: AudioCapture
+    private let replyMic: AudioCapture
+    private let replyInterruption = ReplyInterruptionCapture()
+    private var allowInterruption = false
+    private var replyPlaying = false
     private var activity: Activity<NotdotSessionAttributes>?
     private var tick: Timer?
     private let clock = ContinuousClock()
@@ -45,6 +49,7 @@ final class AppModel: ObservableObject {
         policy.microphonePermitted = AudioCapture.permitted && !silent
         session = VoiceSession(policy: policy)
         capture = AudioCapture(silent: silent)
+        replyMic = AudioCapture(silent: silent)
         effects = Effects(state: .off, microphone: false, surface: false, endSurface: false, remainingMs: nil)
         orb = OrbState(mode: .idle, task: .none, hue: orbDefaultHue(), level: nil, reducedMotion: UIAccessibility.isReduceMotionEnabled,
                        quota: .normal, taskAvailable: false, microphoneMuted: false, wakeReady: false, offline: true)
@@ -64,6 +69,11 @@ final class AppModel: ObservableObject {
             sink: player,
             ui: { ui in Task { @MainActor in AppModel.shared.voice(ui) } })
         voiceTurns = turns
+        replyMic.onSamples = { [replyInterruption] samples, rate in
+            replyInterruption.feed(samples: samples, rate: rate, turns: turns) {
+                Task { @MainActor in AppModel.shared.armFollowUp() }
+            }
+        }
         let capture = self.capture
         tapToTalk = TapToTalk(
             turns: turns,
@@ -77,6 +87,8 @@ final class AppModel: ObservableObject {
         player.onPlaying = { [playback] active in
             playback.playback(active)
             Task { @MainActor in
+                AppModel.shared.replyPlaying = active
+                AppModel.shared.updateReplyInterruption()
                 AppModel.shared.tapToTalk?.changed()
                 AppModel.shared.armFollowUp()
             }
@@ -196,8 +208,29 @@ final class AppModel: ObservableObject {
         }
     }
 
+    func setReplyInterruption(_ enabled: Bool) {
+        allowInterruption = enabled
+        updateReplyInterruption()
+    }
+
+    private func updateReplyInterruption() {
+        guard allowInterruption, replyPlaying, !effects.microphone, AudioCapture.permitted else {
+            replyInterruption.stop(discardPending: !allowInterruption || effects.microphone || !AudioCapture.permitted)
+            replyMic.stop(deactivateSession: false)
+            return
+        }
+        guard !replyMic.isRunning else { return }
+        do {
+            try replyMic.start(echoCancellation: true)
+            if replyMic.isRunning { replyInterruption.begin() }
+        } catch {
+            status = "You can tap Stop on this audio device."
+        }
+    }
+
     /// Stop listening when the phone is no longer available for a foreground turn.
     func leaveConversation() {
+        setReplyInterruption(false)
         let wasListening = tapToTalk?.isCapturing == true
         endConversation()
         tapToTalk?.hidden()
@@ -214,7 +247,7 @@ final class AppModel: ObservableObject {
     }
 
     private func armFollowUp() {
-        guard conversation, replyFinished, tapToTalk?.state == .idle else { return }
+        guard conversation, replyFinished, !replyInterruption.isProbing, tapToTalk?.state == .idle else { return }
         replyFinished = false
         followUp = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }

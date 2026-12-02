@@ -31,6 +31,55 @@ pub const AUDIO_CHUNK_BYTES: usize = 24 * 1024;
 pub const MAX_REPLY_BYTES: usize = 8 << 20;
 /// Finished voice turns kept per phone so a reconnecting phone can resume.
 pub const KEPT_VOICE_RUNS: usize = 4;
+/// Four seconds of 8 kHz audio fit in one authenticated probe frame.
+pub const MAX_INTERRUPT_BYTES: usize = 32_000;
+pub const MAX_INTERRUPT_REPLY_BYTES: usize = 4_096;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Interruption {
+    Ignore,
+    Stop,
+    Replace(String),
+}
+
+/// Require an explicit command and discard phrases heard in the reply itself.
+pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
+    fn words(text: &str) -> Vec<String> {
+        text.replace('’', "'")
+            .split(|c: char| !c.is_alphanumeric() && c != '\'')
+            .filter(|word| !word.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let heard = words(transcript);
+    let spoken = words(reply);
+    if heard.is_empty() || heard.len() > 64 || spoken.windows(heard.len()).any(|part| part == heard)
+    {
+        return Interruption::Ignore;
+    }
+    if matches!(
+        heard.join(" ").as_str(),
+        "stop" | "please stop" | "stop talking" | "that's all" | "thats all" | "that is all"
+    ) {
+        if heard.iter().any(|word| word == "stop") && spoken.iter().any(|word| word == "stop") {
+            return Interruption::Ignore;
+        }
+        return Interruption::Stop;
+    }
+    if heard.len() >= 2 && heard[0] == "actually" {
+        // The remainder must include some words that were not just spoken by
+        // the app. This also rejects an echo with an added "actually".
+        let correction = &heard[1..];
+        if spoken
+            .windows(correction.len())
+            .any(|part| part == correction)
+        {
+            return Interruption::Ignore;
+        }
+        return Interruption::Replace(transcript.trim().to_owned());
+    }
+    Interruption::Ignore
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -354,10 +403,11 @@ impl SyntheticVoice {
     pub async fn run(
         &self,
         audio: VoiceAudio,
+        transcript: Option<String>,
         sink: VoiceSink,
         mut cancelled: watch::Receiver<bool>,
     ) -> Result<Option<serde_json::Value>, OpError> {
-        let Some(heard) = Self::transcript(&audio) else {
+        let Some(heard) = transcript.or_else(|| Self::transcript(&audio)) else {
             return Err(OpError::BadRequest {
                 reason: "no speech heard".into(),
             });

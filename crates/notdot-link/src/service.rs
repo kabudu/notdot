@@ -96,6 +96,15 @@ pub trait Backend: Send + Sync + 'static {
         Box::pin(std::future::ready(None))
     }
 
+    /// Recognise a bounded candidate without submitting it as a request.
+    fn recognise_interruption(
+        &self,
+        _profile: String,
+        _audio: VoiceAudio,
+    ) -> BoxFuture<Result<String, OpError>> {
+        Box::pin(std::future::ready(Ok(String::new())))
+    }
+
     /// One voice turn: transcribe `audio`, answer it for `profile` and
     /// write the reply to `reply` as it is produced. `Ok(None)` if
     /// `cancelled` was set before it finished. The default refuses.
@@ -130,6 +139,7 @@ pub struct SyntheticBackend {
     profiles: Mutex<HashMap<String, ProfileData>>,
     voice: Mutex<SyntheticVoice>,
     voice_turns: std::sync::atomic::AtomicU64,
+    interruption: Mutex<String>,
 }
 impl SyntheticBackend {
     fn with<T>(&self, profile: &str, f: impl FnOnce(&mut ProfileData) -> T) -> T {
@@ -148,6 +158,10 @@ impl SyntheticBackend {
     /// Configure the fake voice pipeline (tests and the simulator).
     pub fn set_voice(&self, voice: SyntheticVoice) {
         *self.voice.lock().unwrap_or_else(|e| e.into_inner()) = voice;
+    }
+    /// Configure the buffered recognition result for a simulated interruption.
+    pub fn set_interruption(&self, text: &str) {
+        *self.interruption.lock().unwrap_or_else(|e| e.into_inner()) = text.to_owned();
     }
     /// How many voice turns the fake pipeline has started.
     pub fn voice_turns(&self) -> u64 {
@@ -232,18 +246,34 @@ impl Backend for Arc<SyntheticBackend> {
             removed
         })))
     }
+    fn recognise_interruption(
+        &self,
+        _profile: String,
+        _audio: VoiceAudio,
+    ) -> BoxFuture<Result<String, OpError>> {
+        ready(Ok(self
+            .interruption
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()))
+    }
+
     fn voice_turn(
         &self,
         _profile: String,
         audio: VoiceAudio,
-        _transcript: Option<Result<String, OpError>>,
+        transcript: Option<Result<String, OpError>>,
         reply: VoiceSink,
         cancelled: watch::Receiver<bool>,
     ) -> BoxFuture<Result<Option<serde_json::Value>, OpError>> {
         self.voice_turns
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let voice = self.voice.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        Box::pin(async move { voice.run(audio, reply, cancelled).await })
+        Box::pin(async move {
+            voice
+                .run(audio, transcript.transpose()?, reply, cancelled)
+                .await
+        })
     }
 }
 
@@ -306,12 +336,19 @@ impl Calls {
 struct State {
     calls: HashMap<DeviceId, Calls>,
     voice: HashMap<DeviceId, voice::Runs>,
+    corrections: HashMap<DeviceId, ConfirmedCorrection>,
     step_up: StepUpDesk,
     policy: AttestationPolicy,
     store: Option<Arc<dyn ServiceStore>>,
     /// Set by [`Service::shutdown`]: nothing more is saved or started.
     closed: bool,
     tasks: tokio::task::JoinSet<()>,
+}
+struct ConfirmedCorrection {
+    id: RequestId,
+    sha256: [u8; 32],
+    expires: u64,
+    text: String,
 }
 impl State {
     fn snapshot(&self) -> ServiceSnapshot {
@@ -419,6 +456,7 @@ impl Service {
             state: Arc::new(Mutex::new(State {
                 calls: HashMap::new(),
                 voice: HashMap::new(),
+                corrections: HashMap::new(),
                 step_up: StepUpDesk::new(desktop),
                 policy: AttestationPolicy::default(),
                 store: None,
@@ -512,6 +550,7 @@ impl Service {
         let mut state = self.lock();
         state.step_up.forget(device);
         state.calls.remove(&device);
+        state.corrections.remove(&device);
         if let Some(mut runs) = state.voice.remove(&device) {
             runs.cancel_all();
         }
@@ -754,6 +793,10 @@ impl Service {
             let state = self.lock();
             !state.closed
                 && !state
+                    .corrections
+                    .get(&device.device)
+                    .is_some_and(|saved| saved.id == id && saved.expires > (self.clock)())
+                && !state
                     .voice
                     .get(&device.device)
                     .is_some_and(|runs| runs.get(&id).is_some() || runs.running().is_some())
@@ -793,6 +836,19 @@ impl Service {
             }
             return Err(failed(id, unsaved()));
         }
+        let correction = match &op {
+            Op::VoiceTurn { sha256, .. }
+                if state.corrections.get(&device.device).is_some_and(|saved| {
+                    saved.id == id && saved.sha256 == *sha256 && saved.expires > (self.clock)()
+                }) =>
+            {
+                state
+                    .corrections
+                    .remove(&device.device)
+                    .map(|saved| saved.text)
+            }
+            _ => None,
+        };
         let (run, cancelled) = voice::new_run(digest);
         state
             .voice
@@ -816,7 +872,9 @@ impl Service {
             let interrupted = Interrupted(run.clone(), id);
             let mut cancelled = cancelled;
             let outcome = async {
-                let transcript = if let Some(preparation) = preparation {
+                let transcript = if let Some(text) = correction {
+                    Some(Ok(text))
+                } else if let Some(preparation) = preparation {
                     tokio::select! {
                         biased;
                         _ = cancelled.wait_for(|value| *value) => return Ok(None),
@@ -925,6 +983,66 @@ impl Service {
         let backend = self.backend.clone();
         match op {
             Op::Ping {} => done(serde_json::json!({"pong": true})),
+            Op::ProbeInterruption {
+                audio,
+                reply,
+                sha256,
+            } => {
+                if !need(Scope::Converse)
+                    || audio.is_empty()
+                    || audio.len() > voice::MAX_INTERRUPT_BYTES
+                    || reply.is_empty()
+                    || reply.len() > voice::MAX_INTERRUPT_REPLY_BYTES
+                {
+                    return failed(id, OpError::Forbidden);
+                }
+                let samples = audio
+                    .into_iter()
+                    .flat_map(|byte| [i16::from(byte as i8) * 256; 2])
+                    .collect();
+                let audio = VoiceAudio {
+                    rate: voice::VOICE_RATE,
+                    samples,
+                };
+                let mut cancelled = cancelled;
+                let result = tokio::select! {
+                    biased;
+                    _ = cancelled.wait_for(|value| *value) => return ServerFrame::Cancelled { id },
+                    result = tokio::time::timeout(
+                        std::time::Duration::from_secs(5),
+                        backend.recognise_interruption(profile, audio),
+                    ) => result.unwrap_or(Err(OpError::Busy)),
+                };
+                let heard = match result {
+                    Ok(heard) => heard,
+                    Err(error) => return failed(id, error),
+                };
+                let decision = match voice::classify_interruption(&heard, &reply) {
+                    voice::Interruption::Ignore => "ignore",
+                    voice::Interruption::Stop => "stop",
+                    voice::Interruption::Replace(text) => {
+                        let mut state = self.lock();
+                        if !state
+                            .calls
+                            .get(&device.device)
+                            .is_some_and(|calls| calls.in_flight.contains_key(&id))
+                        {
+                            return ServerFrame::Cancelled { id };
+                        }
+                        state.corrections.insert(
+                            device.device,
+                            ConfirmedCorrection {
+                                id,
+                                sha256,
+                                text,
+                                expires: (self.clock)().saturating_add(15_000),
+                            },
+                        );
+                        "replace"
+                    }
+                };
+                done(serde_json::json!({"decision": decision}))
+            }
             Op::AddNote { text } => {
                 if !need(Scope::Notes) {
                     return failed(id, OpError::Forbidden);

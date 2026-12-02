@@ -278,6 +278,9 @@ impl DesktopVoice for AppVoice {
         .await
     }
     async fn submit(&self, text: String) -> Result<String, String> {
+        if self.state.snapshot.lock().await.settings.microphone_muted {
+            return Err("Microphone is muted".into());
+        }
         let identity = self
             .state
             .speakers

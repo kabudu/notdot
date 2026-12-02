@@ -14,6 +14,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.openURL) private var openURL
+    @AppStorage("interruptReplies") private var interruptReplies = false
     @AppStorage("reduceOrbMotion") private var reduceMotion = false
     @State private var taskStatus: PhoneTaskStatus?
     @State private var tab: Tab = Self.openSensitive ? .settings : .talk
@@ -41,6 +42,7 @@ struct ContentView: View {
             if paired && tab == .talk { showingLink = false }
         }
         .sheet(isPresented: $showingLink) { PairingView(link: link) }
+        .task(id: allowInterruption) { model.setReplyInterruption(allowInterruption) }
         .task(id: showTask) {
             guard showTask else { taskStatus = nil; return }
             while !Task.isCancelled {
@@ -119,6 +121,8 @@ struct ContentView: View {
                 }
                 Section("Voice and wake") {
                     Text("Change the reply voice in Settings on your linked computer.")
+                    Toggle("Interrupt replies by voice", isOn: $interruptReplies)
+                    Text("While a reply is playing on the Talk screen, say “Stop” or start a correction with “Actually…”.")
                     Text("Hands-free is in beta. Start it on the Talk tab, then say “Hey Ava”. Stop it from the Live Activity or the Talk tab.")
                 }
                 Section("Appearance") {
@@ -132,6 +136,10 @@ struct ContentView: View {
             }
             .navigationTitle("Settings")
         }
+    }
+
+    private var allowInterruption: Bool {
+        interruptReplies && scenePhase == .active && tab == .talk && link.paired && !showingLink && !model.effects.microphone
     }
 
     private var showTask: Bool {
