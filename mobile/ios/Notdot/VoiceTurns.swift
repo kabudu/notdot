@@ -112,7 +112,11 @@ final class VoiceTurns: @unchecked Sendable {
             do {
                 try await client.ensureConnected()
                 let result = try await client.turn(requestId: id, pcm16: pcm16, listener: listener)
-                outcome = .finished(cancelled: result.cancelled, hasReply: !result.reply.isEmpty)
+                if !result.cancelled && result.heard.isEmpty {
+                    outcome = .nothingHeard("I didn't hear a request. Tap and try speaking again.")
+                } else {
+                    outcome = .finished(cancelled: result.cancelled, hasReply: !result.reply.isEmpty)
+                }
             } catch {
                 outcome = .failed(plainDetail(error))
             }

@@ -416,11 +416,16 @@ final class VoiceTurnsTests: XCTestCase {
         var sent: [Data] = []
         var cancelled: [String] = []
         let hold: Bool
+        let confirmed: Bool
         var release: CheckedContinuation<Void, Never>?
-        init(hold: Bool = false) { self.hold = hold }
+        init(hold: Bool = false, confirmed: Bool = true) {
+            self.hold = hold
+            self.confirmed = confirmed
+        }
         func ensureConnected() async throws {}
         func turn(requestId: String, pcm16: Data, listener: VoiceReplyListener) async throws -> VoiceTurnResult {
             lock.withLock { sent.append(pcm16) }
+            if !confirmed { return VoiceTurnResult(heard: "", reply: "", cancelled: false) }
             listener.heard(text: "what's still running?")
             listener.replyText(text: "Two tasks are running.")
             listener.replyClip(clip: 0, mime: "audio/mpeg", audio: Data([1, 2]))
@@ -483,6 +488,15 @@ final class VoiceTurnsTests: XCTestCase {
         client.lock.withLock { client.release }?.resume()
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(sink.lock.withLock { sink.played }, [0], "a cancelled turn's later clips never play")
+    }
+
+    func testUnconfirmedDesktopTranscriptEndsAsNothingHeard() async throws {
+        let sink = Sink(), seen = Seen()
+        let turns = VoiceTurns(client: FakeClient(confirmed: false), sink: sink, ui: { seen.add($0) })
+        turns.wake()
+        feed(turns, tone(ms: 1500, amplitude: 0.2) + tone(ms: 1000, amplitude: 0.0006))
+        try await wait("nothing heard") { seen.snapshot.contains(.nothingHeard("I didn't hear a request. Tap and try speaking again.")) }
+        XCTAssertTrue(sink.lock.withLock { sink.played.isEmpty })
     }
 
     func testSilenceSendsNothingAndErrorsArePlain() async throws {

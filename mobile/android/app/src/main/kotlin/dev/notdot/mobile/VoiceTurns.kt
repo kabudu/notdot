@@ -243,7 +243,7 @@ class VoiceTurns(
                     try {
                         if (requestId != id) return@launch
                         ui(VoiceUi.Sending)
-                        VoiceUi.Finished(upload.finish(pcm16, listener))
+                        upload.finish(pcm16, listener).toVoiceUi()
                     } finally {
                         upload.close()
                     }
@@ -251,7 +251,7 @@ class VoiceTurns(
                     client.ensureConnected()
                     if (requestId != id) return@launch
                     ui(VoiceUi.Sending)
-                    VoiceUi.Finished(client.turn(id, pcm16, listener))
+                    client.turn(id, pcm16, listener).toVoiceUi()
                 }
             } catch (e: MobileException) {
                 VoiceUi.Failed(e.plain())
@@ -284,6 +284,10 @@ class VoiceTurns(
         scope.launch { runCatching { client.cancel(id) } }
     }
 }
+
+private fun VoiceTurnResult.toVoiceUi(): VoiceUi =
+    if (!cancelled && heard.isBlank()) VoiceUi.NothingHeard("I didn't hear a request. Tap and try speaking again.")
+    else VoiceUi.Finished(this)
 
 /** The core's plain-language detail (every variant carries one). */
 fun MobileException.plain(): String =

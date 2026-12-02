@@ -30,13 +30,14 @@ class VoiceTurnsTest {
         return out
     }
 
-    private class FakeClient(val hold: CompletableDeferred<Unit>? = null) : VoiceTurnClient {
+    private class FakeClient(val hold: CompletableDeferred<Unit>? = null, val confirmed: Boolean = true) : VoiceTurnClient {
         val sent = Collections.synchronizedList(mutableListOf<ByteArray>())
         val cancelled = Collections.synchronizedList(mutableListOf<String>())
         val done = CompletableDeferred<Unit>()
         override suspend fun ensureConnected() {}
         override suspend fun turn(requestId: String, pcm16: ByteArray, listener: VoiceReplyListener): VoiceTurnResult {
             sent.add(pcm16)
+            if (!confirmed) return VoiceTurnResult("", "", false)
             listener.heard("what's still running?")
             listener.replyText("Two tasks are running.")
             listener.replyClip(0u, "audio/mpeg", byteArrayOf(1, 2))
@@ -98,6 +99,19 @@ class VoiceTurnsTest {
         assertEquals(1, client.cancelled.size)
         assertEquals("a cancelled turn's later clips never play", listOf(0u), sink.played.toList())
         assertTrue(sink.stops >= 1)
+    }
+
+    @Test
+    fun unconfirmedDesktopTranscriptEndsAsNothingHeard() = runBlocking {
+        val sink = Sink()
+        val ended = CompletableDeferred<VoiceUi>()
+        val turns = VoiceTurns(FakeClient(confirmed = false), sink, CoroutineScope(SupervisorJob() + Dispatchers.Default)) {
+            if (it is VoiceUi.NothingHeard || it is VoiceUi.Finished || it is VoiceUi.Failed) ended.complete(it)
+        }
+        turns.wake()
+        feed(turns, tone(1500, 6000.0) + tone(1000, 20.0))
+        assertTrue(withTimeout(5_000) { ended.await() } is VoiceUi.NothingHeard)
+        assertTrue(sink.played.isEmpty())
     }
 
     @Test

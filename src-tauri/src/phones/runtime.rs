@@ -678,6 +678,7 @@ impl Backend for AppBackend {
                         &valid,
                     )
                     .await;
+                    let result = super::voice::confirmed_phone_text(result);
                     crate::quota::finish(&state, "deepgram", generation, "stt", result)
                         .await
                         .map_err(unavailable)

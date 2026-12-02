@@ -10,6 +10,7 @@ use notdot_link::{
     protocol::OpError,
     voice::{VoiceAudio, VoiceEvent, VoiceSink, audio_events},
 };
+use notdot_voice::{VoiceError, VoiceErrorKind};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
@@ -48,6 +49,24 @@ pub trait DesktopVoice: Send + Sync {
 fn unavailable(reason: impl ToString) -> OpError {
     OpError::NotAvailable {
         reason: reason.to_string(),
+    }
+}
+
+/// Only confirmed speech may start a Codex turn. An empty capture is a
+/// normal outcome for a phone's optional follow-up window.
+pub(super) fn confirmed_phone_text(
+    result: Result<String, VoiceError>,
+) -> Result<String, VoiceError> {
+    match result {
+        Err(error)
+            if matches!(
+                error.kind,
+                VoiceErrorKind::NoSpeech | VoiceErrorKind::UnconfirmedSpeech
+            ) =>
+        {
+            Ok(String::new())
+        }
+        other => other,
     }
 }
 
@@ -107,10 +126,11 @@ pub async fn run_prepared(
         },
     };
     let heard = heard.trim().to_owned();
+    if *cancelled.borrow() {
+        return Ok(None);
+    }
     if heard.is_empty() {
-        return Err(OpError::BadRequest {
-            reason: "no speech heard".into(),
-        });
+        return Ok(Some(json!({"heard": "", "reply": ""})));
     }
     sink.send(VoiceEvent::Heard {
         text: heard.clone(),
@@ -248,7 +268,14 @@ impl DesktopVoice for AppVoice {
                 })
                 .await
         };
-        crate::quota::finish(state, provider, generation, "stt", result).await
+        crate::quota::finish(
+            state,
+            provider,
+            generation,
+            "stt",
+            confirmed_phone_text(result),
+        )
+        .await
     }
     async fn submit(&self, text: String) -> Result<String, String> {
         let identity = self
@@ -480,9 +507,32 @@ mod tests {
         let (sink, _s) = VoiceSink::detached();
         let (_c, cancelled) = watch::channel(false);
         let quiet = Fake::new("   ", vec!["x."]);
+        let empty = json!({"heard": "", "reply": ""});
+        assert_eq!(
+            run(&quiet, audio(), sink, cancelled.clone()).await.unwrap(),
+            Some(empty.clone())
+        );
+        for kind in [VoiceErrorKind::NoSpeech, VoiceErrorKind::UnconfirmedSpeech] {
+            let transcript =
+                confirmed_phone_text(Err(VoiceError::new(kind, "synthetic recognition result")))
+                    .map_err(unavailable);
+            let (sink, _stream) = VoiceSink::detached();
+            assert_eq!(
+                run_prepared(&quiet, audio(), Some(transcript), sink, cancelled.clone())
+                    .await
+                    .unwrap(),
+                Some(empty.clone()),
+            );
+        }
+        let fault = confirmed_phone_text(Err(VoiceError::new(
+            VoiceErrorKind::Network,
+            "connection failed",
+        )))
+        .map_err(unavailable);
+        let (sink, _stream) = VoiceSink::detached();
         assert!(matches!(
-            run(&quiet, audio(), sink, cancelled.clone()).await,
-            Err(OpError::BadRequest { .. })
+            run_prepared(&quiet, audio(), Some(fault), sink, cancelled.clone()).await,
+            Err(OpError::NotAvailable { reason }) if reason == "connection failed"
         ));
         assert!(quiet.submitted.lock().unwrap().is_empty());
         let (sink, _s) = VoiceSink::detached();

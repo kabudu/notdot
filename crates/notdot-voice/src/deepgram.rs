@@ -128,14 +128,14 @@ impl Flux {
                     break;
                 };
                 // Flux does not emit EndOfTurn when ForceEndTurn has no active
-                // turn. Treat only its explicit acknowledgement as empty input;
-                // absent events and unrelated warnings remain real failures.
+                // turn. Preserve whether partial speech was seen so a caller
+                // can close an optional listening window without using it.
                 if value["type"] == "Warning" && value["code"] == "FORCE_END_TURN_NO_ACTIVE_TURN" {
                     let error = if seen.load(Ordering::Relaxed) == 0 {
                         err(VoiceErrorKind::NoSpeech, "No speech heard")
                     } else {
                         err(
-                            VoiceErrorKind::Provider,
+                            VoiceErrorKind::UnconfirmedSpeech,
                             "Deepgram did not confirm the spoken request",
                         )
                     };
@@ -287,7 +287,7 @@ impl Drop for Flux {
 mod tests {
     use super::*;
     #[tokio::test]
-    async fn no_active_turn_warning_is_empty_only_without_observed_speech() {
+    async fn no_active_turn_warning_distinguishes_empty_and_unconfirmed_speech() {
         for (updates, code, expected) in [
             (
                 false,
@@ -297,7 +297,7 @@ mod tests {
             (
                 true,
                 "FORCE_END_TURN_NO_ACTIVE_TURN",
-                VoiceErrorKind::Provider,
+                VoiceErrorKind::UnconfirmedSpeech,
             ),
             (false, "UNKNOWN_WARNING", VoiceErrorKind::Network),
         ] {
