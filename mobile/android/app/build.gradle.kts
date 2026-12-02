@@ -39,6 +39,10 @@ val copyWakeFixtures by tasks.registering(Copy::class) {
 val iconResources = layout.buildDirectory.dir("generated/icon-resources")
 val copyNotdotIcon by tasks.registering(Copy::class) {
     from(repo.file("src-tauri/icons/icon.png")) { rename { "notdot_mark.png" } }
+    // The native launch screens share a still from the idle orb shader.
+    from(repo.file("mobile/ios/Notdot/LaunchAssets.xcassets/LaunchOrb.imageset/launch-orb.png")) {
+        rename { "notdot_launch_orb.png" }
+    }
     into(iconResources.map { it.dir("drawable-nodpi") })
 }
 tasks.named("preBuild") { dependsOn(copyWakeModels, copyWakeFixtures, copyNotdotIcon) }

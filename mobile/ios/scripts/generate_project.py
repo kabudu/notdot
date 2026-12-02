@@ -25,6 +25,7 @@ APP_SOURCES = ['Notdot/NotdotApp.swift', 'Notdot/ContentView.swift', 'Notdot/Orb
 WIDGET_SOURCES = ['NotdotWidgets/NotdotWidgets.swift', 'NotdotShared/SessionActivity.swift']
 TEST_SOURCES = ['NotdotTests/NotdotTests.swift']
 TEST_RESOURCES = [('orb-golden', '../../crates/notdot-orb/fixtures/orb-golden'), ('wake-fixtures', '../../src-tauri/tests/fixtures')]
+APP_RESOURCES = ['Notdot/LaunchAssets.xcassets']
 OTHER_FILES = ['Notdot/Info.plist', 'NotdotWidgets/Info.plist']
 
 objects = []
@@ -53,9 +54,10 @@ def fmt(value, indent=2):
 
 
 file_refs = {}
-for path in sorted(set(APP_SOURCES + WIDGET_SOURCES + TEST_SOURCES + OTHER_FILES)):
+for path in sorted(set(APP_SOURCES + WIDGET_SOURCES + TEST_SOURCES + OTHER_FILES + APP_RESOURCES)):
     file_refs[path] = uid('ref', path)
-    kind = 'sourcecode.swift' if path.endswith('.swift') else 'text.plist.xml'
+    kind = {'.swift': 'sourcecode.swift', '.plist': 'text.plist.xml',
+            '.xcassets': 'folder.assetcatalog'}[Path(path).suffix]
     obj(file_refs[path], {'isa': 'PBXFileReference', 'lastKnownFileType': kind, 'path': path, 'sourceTree': '<group>'})
 for name, path in TEST_RESOURCES:
     file_refs[name] = uid('ref', name)
@@ -121,7 +123,7 @@ def settings(extra, debug):
 app_settings = dict(core, **{
     'PRODUCT_NAME': 'Notdot', 'PRODUCT_BUNDLE_IDENTIFIER': 'dev.notdot.mobile.prototype',
     'INFOPLIST_FILE': 'Notdot/Info.plist', 'GENERATE_INFOPLIST_FILE': 'YES',
-    'INFOPLIST_KEY_CFBundleDisplayName': 'notdot', 'INFOPLIST_KEY_UILaunchScreen_Generation': 'YES',
+    'INFOPLIST_KEY_CFBundleDisplayName': 'notdot',
     'INFOPLIST_KEY_UISupportedInterfaceOrientations': 'UIInterfaceOrientationPortrait',
     'LD_RUNPATH_SEARCH_PATHS': '$(inherited) @executable_path/Frameworks',
     'OTHER_LDFLAGS': '-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++',
@@ -178,7 +180,7 @@ obj(dependency, {'isa': 'PBXTargetDependency', 'target': widget, 'targetProxy': 
 app_phases = [script,
               phase('app', 'PBXSourcesBuildPhase', 'Sources', build_files('app', APP_SOURCES, 'sources')),
               phase('app', 'PBXFrameworksBuildPhase', 'Frameworks', []),
-              phase('app', 'PBXResourcesBuildPhase', 'Resources', []),
+              phase('app', 'PBXResourcesBuildPhase', 'Resources', build_files('app', APP_RESOURCES, 'resources')),
               phase('app', 'PBXCopyFilesBuildPhase', 'Embed Foundation Extensions', [embed],
                     {'dstPath': '', 'dstSubfolderSpec': '13', 'name': 'Embed Foundation Extensions'}),
               embed_native]

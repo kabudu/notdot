@@ -208,6 +208,10 @@
 			path = NotdotWidgets.appex;
 			sourceTree = BUILT_PRODUCTS_DIR;
 		};
+		4FD355EC4436DBBA48BADB6A = {
+			isa = PBXBuildFile;
+			fileRef = E8344ED18AE216FF8988899B;
+		};
 		532F439FCA5BAB50AB5DB0FD = {
 			isa = PBXFileReference;
 			lastKnownFileType = folder;
@@ -298,7 +302,6 @@
 				INFOPLIST_FILE = Notdot/Info.plist;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = notdot;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				OTHER_LDFLAGS = "-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++";
@@ -335,7 +338,6 @@
 				INFOPLIST_FILE = Notdot/Info.plist;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_KEY_CFBundleDisplayName = notdot;
-				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = UIInterfaceOrientationPortrait;
 				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks";
 				OTHER_LDFLAGS = "-lnotdot_mobile_core -framework SherpaOnnxC -framework SystemConfiguration -framework Security -framework Network -framework Accelerate -lc++";
@@ -357,6 +359,7 @@
 				"55F2A54BC134610C23CA1760",
 				"8B66A17399C9987A162EAFBF",
 				E59E2004A91DBF7B2B4386CC,
+				E8344ED18AE216FF8988899B,
 				A0409E8EFFFDD9F75A3B85DF,
 				D60735A49F41FC2FBB72E799,
 				"8FF85A8516627E740F74A2C8",
@@ -399,6 +402,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = "2147483647";
 			files = (
+				"4FD355EC4436DBBA48BADB6A",
 			);
 			runOnlyForDeploymentPostprocessing = "0";
 		};
@@ -722,6 +726,12 @@
 			isa = PBXFileReference;
 			lastKnownFileType = sourcecode.swift;
 			path = Notdot/Intents.swift;
+			sourceTree = "<group>";
+		};
+		E8344ED18AE216FF8988899B = {
+			isa = PBXFileReference;
+			lastKnownFileType = folder.assetcatalog;
+			path = Notdot/LaunchAssets.xcassets;
 			sourceTree = "<group>";
 		};
 		F1DE5AAA6E25615E21688FC2 = {
