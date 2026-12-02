@@ -1174,7 +1174,15 @@ async fn send_message(
     capture_token: Option<String>,
 ) -> Result<String, String> {
     let identity = profile_access::check_capture(&state, capture_token.as_deref())?;
-    submit_turn(state.inner(), identity, text, request_id, capture_token).await
+    submit_turn(
+        state.inner(),
+        identity,
+        text,
+        request_id,
+        capture_token,
+        None,
+    )
+    .await
 }
 /// Submit one turn for `identity` (a local capture, or a paired phone's
 /// own profile). Returns the turn id; the reply streams into the snapshot.
@@ -1184,6 +1192,7 @@ pub(crate) async fn submit_turn(
     text: String,
     request_id: Option<String>,
     capture_token: Option<String>,
+    phone_opening_trial: Option<bool>,
 ) -> Result<String, String> {
     let context = state.context();
     let reconnect = {
@@ -1307,6 +1316,12 @@ pub(crate) async fn submit_turn(
         let mut input = if memory_ticket.is_some() {
             format!("Respond to this speech transcript, which may contain recognition errors. Personal facts in unverified transcripts are not confirmed memory. For claims about remembered preferences or facts, rely only on the saved memories supplied below; if none supports a claim, say it is not confirmed.\n\nSpeech transcript:\n{text}")
         } else {text.clone()};
+        if let Some(short) = phone_opening_trial {
+            eprintln!("notdot phone opening trial: short={short}");
+            if short {
+                input.push_str("\n\nFor this spoken reply, start with a short complete sentence containing the answer or current status. Then add any detail the user requested. Follow the user's format and any applicable approval requirements.");
+            }
+        }
         if let Some(ticket) = memory_ticket {
             let notes = context.memory.recall_when_enabled(ticket, &text, 6).await?;
             if !notes.is_empty() {

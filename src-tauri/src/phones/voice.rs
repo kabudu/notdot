@@ -187,6 +187,18 @@ pub struct AppVoice {
     pub profile: notdot_core::profiles::ProfileId,
     pub request_id: String,
 }
+fn opening_trial() -> Option<bool> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("NOTDOT_PHONE_COMPARE_OPENING").as_deref()
+        == Some(std::ffi::OsStr::new("1"))
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+        return Some(!ATTEMPTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(2));
+    }
+    None
+}
+
 impl DesktopVoice for AppVoice {
     async fn transcribe(&self, audio: &VoiceAudio) -> Result<String, String> {
         let state = &self.state;
@@ -245,6 +257,7 @@ impl DesktopVoice for AppVoice {
             text,
             Some(self.request_id.clone()),
             None,
+            opening_trial(),
         )
         .await
     }
