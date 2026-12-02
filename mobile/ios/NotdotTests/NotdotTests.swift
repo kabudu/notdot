@@ -182,13 +182,20 @@ final class IdentityStoreTests: XCTestCase {
         XCTAssertEqual(try store.identityCreatingIfNeeded(), identity, "created once")
         try store.savePairedRecord("notdot-paired:1:e30")
         XCTAssertEqual(try store.pairedRecord(), "notdot-paired:1:e30")
+        try store.saveOrbHue(287)
         // A new store value (as after an app restart) reads the same items.
         let restarted = IdentityStore(service: store.service)
         XCTAssertEqual(try restarted.identity(), identity)
+        XCTAssertEqual(try restarted.orbHue(), 287)
+        try restarted.savePairedRecord("notdot-paired:1:e30")
+        XCTAssertNil(try restarted.orbHue())
+        try restarted.saveOrbHue(0)
+        XCTAssertEqual(try restarted.orbHue(), 0)
         _ = try PhoneLink.restore(identity: identity, paired: nil)
         try restarted.clear()
         XCTAssertNil(try store.identity())
         XCTAssertNil(try store.pairedRecord())
+        XCTAssertNil(try store.orbHue())
     }
 }
 
@@ -477,6 +484,8 @@ final class VoiceTurnsTests: XCTestCase {
         let ms = sent[0].count / 2 * 1000 / 16_000
         XCTAssertTrue((1500...2100).contains(ms), "\(ms) ms")
         XCTAssertEqual(sink.lock.withLock { sink.played }, [0, 1])
+        XCTAssertNotNil(turns.interruptionReplyID(playing: true), "The last clip can still be playing")
+        XCTAssertNil(turns.interruptionReplyID(playing: false), "A drained reply closes interruption capture")
         XCTAssertEqual(seen.snapshot.first, .listening)
         XCTAssertTrue(seen.snapshot.contains(.heard("what's still running?")))
     }
@@ -502,10 +511,14 @@ final class VoiceTurnsTests: XCTestCase {
         feed(turns, tone(ms: 1500, amplitude: 0.2) + tone(ms: 1000, amplitude: 0.0006))
         try await wait("first clip") { !sink.lock.withLock { sink.played }.isEmpty }
         try await wait("held") { client.lock.withLock { client.release } != nil }
-        await turns.interrupt(Data([1, 2])) { true }
+        let replyID = try XCTUnwrap(turns.interruptionReplyID(playing: true))
+        XCTAssertEqual(turns.interruptionReplyID(playing: false), replyID, "Keep listening between clips")
+        await turns.interrupt(Data([1, 2]), previous: replyID) { true }
         XCTAssertTrue(turns.busy)
         client.lock.withLock { client.decision = .stop }
-        await turns.interrupt(Data([1, 2])) { true }
+        await turns.interrupt(Data([1, 2]), previous: "stale reply") { true }
+        XCTAssertTrue(turns.busy, "A capture belongs only to the reply it heard")
+        await turns.interrupt(Data([1, 2]), previous: replyID) { true }
         try await wait("cancelled") { !client.lock.withLock { client.cancelled }.isEmpty }
         client.lock.withLock { client.release }?.resume()
         try await wait("stopped") { seen.snapshot.contains(.finished(cancelled: true, hasReply: false)) }

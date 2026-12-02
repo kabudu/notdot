@@ -435,6 +435,18 @@ impl PhoneLink {
         }
     }
 
+    /// Read only the orb hue from the paired desktop's public settings.
+    /// Older peers may omit the setting.
+    pub async fn read_orb_hue(&self) -> Result<Option<u16>, MobileError> {
+        match self.read_with_reconnect(Op::ReadSettings {}).await? {
+            ServerFrame::Done { result, .. } => Ok(result["settings"]["hue"]
+                .as_str()
+                .and_then(|hue| hue.parse::<u16>().ok())
+                .filter(|hue| *hue <= notdot_orb::theme::MAX_HUE)),
+            other => Err(refused(other)),
+        }
+    }
+
     /// Read the desktop's task summary for this phone's paired profile.
     pub async fn read_task_status(&self) -> Result<PhoneTaskStatus, MobileError> {
         let snapshot = self.read_with_reconnect(Op::ReadTaskStatus {}).await?;
@@ -1461,6 +1473,22 @@ mod tests {
             let status = restarted.read_task_status().await.unwrap();
             assert_eq!(status.task, crate::orb::OrbTask::None);
             assert!(status.heading.is_empty());
+            assert_eq!(restarted.read_orb_hue().await.unwrap(), None);
+            let backend = desktop.service().synthetic().unwrap();
+            use notdot_link::service::Backend;
+            for (revision, hue, expected) in [
+                (0, "0", Some(0)),
+                (1, "287", Some(287)),
+                (2, "360", Some(360)),
+                (3, "361", None),
+                (4, "invalid", None),
+            ] {
+                backend
+                    .stage_setting("owner".into(), "hue".into(), hue.into(), revision)
+                    .await
+                    .unwrap();
+                assert_eq!(restarted.read_orb_hue().await.unwrap(), expected);
+            }
             restarted
                 .add_note(new_request_id(), "after restart".into())
                 .await

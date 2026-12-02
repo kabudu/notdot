@@ -49,7 +49,12 @@ object NotdotState {
     val paired: StateFlow<Boolean> = _paired
     var linked: Boolean
         get() = _paired.value
-        set(value) { _paired.value = value }
+        set(value) {
+            if (!value) orbHue.value = null
+            _paired.value = value
+        }
+
+    val orbHue = MutableStateFlow<UShort?>(null)
 
     val computerStatus = MutableStateFlow(ComputerStatus.NOT_LINKED)
 

@@ -71,6 +71,8 @@ struct ContentView: View {
         .task(id: showTask) {
             guard showTask else { taskStatus = nil; return }
             while !Task.isCancelled {
+                await link.refreshOrbHue()
+                guard !Task.isCancelled else { return }
                 let status = await link.taskStatus()
                 guard !Task.isCancelled else { return }
                 taskStatus = status
@@ -176,6 +178,7 @@ struct ContentView: View {
 
     private var taskOrb: OrbState {
         var orb = model.orb
+        if let hue = link.orbHue { orb.hue = Double(hue) }
         orb.reducedMotion = reduceMotion || systemReduceMotion
         orb.offline = link.computerStatus != .online
         if showTask, let taskStatus { orb.task = taskStatus.task }

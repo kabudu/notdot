@@ -131,13 +131,16 @@ object TalkPath {
     private var playing = false
     private var turns: VoiceTurns? = null
     @Volatile private var interruptionEnabled = false
-    @Volatile private var interruption: AtomicBoolean? = null
+    @Volatile private var interruption: ReplyCapture? = null
     private val probing = AtomicBoolean(false)
     private val probeLock = Mutex()
     @Volatile private var interruptionEpoch = 0
 
+    private class ReplyCapture(val reply: String) {
+        val recording = AtomicBoolean(true)
+    }
+
     private data class Candidate(
-        val reply: String,
         val audio: ByteArray,
         val upload: VoiceTurns.LiveInterruption?,
         val speechEndedAt: Long,
@@ -150,15 +153,18 @@ object TalkPath {
     }
 
     private fun updateInterruption() {
-        if (!interruptionEnabled || !playing) {
-            interruption?.set(false)
+        val controller = turns ?: return
+        val reply = controller.interruptionReplyId(playing)
+        val current = interruption
+        if (!interruptionEnabled || reply == null || (current != null && current.reply != reply)) {
+            current?.recording?.set(false)
             return
         }
-        val controller = turns ?: return
-        if (interruption != null) return
-        val recording = AtomicBoolean(true)
+        if (current != null) return
+        val session = ReplyCapture(reply)
+        val recording = session.recording
         val epoch = interruptionEpoch
-        interruption = recording
+        interruption = session
         scope.launch {
             try {
                 if (!recording.get()) return@launch
@@ -170,7 +176,7 @@ object TalkPath {
                     onUndeliveredElement = { it.upload?.abandon() },
                 )
                 scope.launch {
-                    for ((reply, audio, upload, speechEndedAt) in candidates) {
+                    for ((audio, upload, speechEndedAt) in candidates) {
                         try {
                             probeLock.withLock {
                                 if (!recording.get() || interruptionEpoch != epoch) return@launch
@@ -222,8 +228,7 @@ object TalkPath {
                                     val speechEndedAt = android.os.SystemClock.elapsedRealtime() -
                                         capture.trailingSilenceMs().toLong()
                                     val pcm = capture.takePcm16()
-                                    val reply = controller.interruptionReplyId()
-                                    if (reply == null || candidates.trySend(Candidate(reply, pcm, upload, speechEndedAt)).isFailure) {
+                                    if (candidates.trySend(Candidate(pcm, upload, speechEndedAt)).isFailure) {
                                         upload?.abandon()
                                     }
                                     upload = null
@@ -251,8 +256,8 @@ object TalkPath {
                 }
             } finally {
                 main.post {
-                    if (interruption === recording) interruption = null
-                    if (!recording.get() && playing) updateInterruption()
+                    if (interruption === session) interruption = null
+                    if (!recording.get()) updateInterruption()
                     armFollowUp()
                 }
             }
@@ -336,6 +341,9 @@ object TalkPath {
             main.post {
                 NotdotState.voice(ui)
                 self?.changed()
+                if (ui is VoiceUi.Finished || ui is VoiceUi.Failed || ui is VoiceUi.NothingHeard) {
+                    updateInterruption()
+                }
                 when (ui) {
                     is VoiceUi.Finished -> {
                         if (ui.result.cancelled || ui.result.reply.isBlank()) {

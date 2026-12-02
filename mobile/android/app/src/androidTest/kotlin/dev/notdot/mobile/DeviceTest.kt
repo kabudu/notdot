@@ -479,10 +479,16 @@ class DeviceTest {
             assertEquals(32, identity.size)
             assertArrayEquals(identity, store.identityCreatingIfNeeded())
             store.savePairedRecord("notdot-paired:1:e30")
+            store.saveOrbHue(287u)
             // A new instance, as after a restart, reads the same sealed files.
             val restarted = IdentityStore(dir, "notdot-test-$tag")
             assertArrayEquals(identity, restarted.identity())
             assertEquals("notdot-paired:1:e30", restarted.pairedRecord())
+            assertEquals(287.toUShort(), restarted.orbHue())
+            restarted.savePairedRecord("notdot-paired:1:e30")
+            assertNull(restarted.orbHue())
+            restarted.saveOrbHue(0u)
+            assertEquals(0.toUShort(), restarted.orbHue())
             PhoneLink.restore(identity, null)
             // Nothing on disk is the plain identity.
             assertFalse(File(dir, "identity.sealed").readBytes().toList().windowed(32).any { it == identity.toList() })
@@ -502,6 +508,7 @@ class DeviceTest {
             assertFalse(fresh.contentEquals(identity))
             assertArrayEquals(fresh, IdentityStore(dir, "notdot-test-$tag").identity())
             assertNull(restarted.pairedRecord())
+            assertNull(restarted.orbHue())
         } finally {
             store.clear()
             dir.deleteRecursively()

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
@@ -84,6 +85,8 @@ class VoiceTurnsTest {
         val ms = client.sent[0].size / 2 * 1000 / 16_000
         assertTrue("$ms ms", ms in 1500..2100)
         assertEquals(listOf(0u, 1u), sink.played.toList())
+        assertTrue("a finished turn can still have queued audio", turns.interruptionReplyId(playing = true) != null)
+        assertEquals(null, turns.interruptionReplyId(playing = false))
         assertEquals(VoiceUi.Listening, seen.first())
         assertTrue(seen.contains(VoiceUi.Heard("what's still running?")))
         assertTrue(!turns.listening)
@@ -108,6 +111,52 @@ class VoiceTurnsTest {
     }
 
     @Test
+    fun interruptionKeepsTheSameReplyAcrossMultiplePlaybackGaps() = runBlocking {
+        val nextClip = Channel<Unit>()
+        val played = Channel<UInt>(Channel.UNLIMITED)
+        val finished = CompletableDeferred<Unit>()
+        val client = object : VoiceTurnClient {
+            override suspend fun ensureConnected() {}
+            override suspend fun turn(requestId: String, pcm16: ByteArray, listener: VoiceReplyListener): VoiceTurnResult {
+                nextClip.receive()
+                repeat(3) { index ->
+                    listener.replyText("Part ${index + 1}.")
+                    listener.replyClip(index.toUInt(), "audio/mpeg", byteArrayOf(1))
+                    nextClip.receive()
+                }
+                return VoiceTurnResult("tell me about bees", "Part 1. Part 2. Part 3.", false)
+            }
+            override suspend fun cancel(requestId: String) {}
+        }
+        val sink = object : ReplySink {
+            override fun play(clip: UInt, mime: String, audio: ByteArray) { check(played.trySend(clip).isSuccess) }
+            override fun stopAll() {}
+        }
+        val turns = VoiceTurns(client, sink, this) {
+            if (it is VoiceUi.Finished) finished.complete(Unit)
+        }
+
+        turns.wake()
+        feed(turns, tone(1500, 6000.0) + tone(1000, 20.0))
+        assertEquals("no reply has started", null, turns.interruptionReplyId(playing = false))
+        withTimeout(5_000) {
+            nextClip.send(Unit)
+            assertEquals(0u, played.receive())
+            val reply = checkNotNull(turns.interruptionReplyId(playing = true))
+            for (index in 1u..2u) {
+                assertEquals("keep listening through a gap", reply, turns.interruptionReplyId(playing = false))
+                nextClip.send(Unit)
+                assertEquals(index, played.receive())
+                assertEquals(reply, turns.interruptionReplyId(playing = true))
+            }
+            nextClip.send(Unit)
+            finished.await()
+            assertEquals("the final clip is still playing", reply, turns.interruptionReplyId(playing = true))
+            assertEquals("the reply is now over", null, turns.interruptionReplyId(playing = false))
+        }
+    }
+
+    @Test
     fun spokenStopDropsQueuedAudioButAnIgnoredOrStaleProbeDoesNot() = runBlocking {
         val hold = CompletableDeferred<Unit>()
         val client = FakeClient(hold)
@@ -121,7 +170,8 @@ class VoiceTurnsTest {
         feed(turns, speech)
         withTimeout(5_000) { while (sink.played.isEmpty()) kotlinx.coroutines.delay(10) }
         val playbackStops = sink.stops
-        val original = checkNotNull(turns.interruptionReplyId())
+        val original = checkNotNull(turns.interruptionReplyId(playing = true))
+        assertEquals("keep collecting through a gap in this reply", original, turns.interruptionReplyId(playing = false))
         repeat(2) { assertTrue(!turns.interrupt(speech, original) { true }) }
         assertTrue(turns.busy)
         assertEquals(playbackStops, sink.stops)

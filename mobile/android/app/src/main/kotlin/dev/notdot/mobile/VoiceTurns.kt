@@ -186,6 +186,7 @@ class VoiceTurns(
 
     private var replyId: String? = null
     private var replyText = ""
+    private var hasReplyAudio = false
 
     private class LiveCapture(val id: String, val chunks: Channel<ByteArray>, val worker: Deferred<LiveVoiceUpload?>) {
         var offset = 0u
@@ -284,6 +285,7 @@ class VoiceTurns(
         requestId = id
         replyId = id
         replyText = ""
+        hasReplyAudio = false
         ui(VoiceUi.Connecting(trailingSilenceMs))
         val listener = object : VoiceReplyListener {
             override fun heard(text: String) { if (requestId == id) ui(VoiceUi.Heard(text)) }
@@ -295,7 +297,12 @@ class VoiceTurns(
                 }
             }
             override fun replyClip(clip: UInt, mime: String, audio: ByteArray) {
-                synchronized(this@VoiceTurns) { if (requestId == id) sink.play(clip, mime, audio) }
+                synchronized(this@VoiceTurns) {
+                    if (requestId == id) {
+                        hasReplyAudio = true
+                        sink.play(clip, mime, audio)
+                    }
+                }
             }
             override fun reconnecting(attempt: UInt) { if (requestId == id) ui(VoiceUi.Reconnecting(attempt)) }
         }
@@ -379,8 +386,10 @@ class VoiceTurns(
 
     fun startInterruptionUpload() = LiveInterruption(newRequestId(), scope, client)
 
+    /** Once a reply has started, a gap between streamed clips is still part of that reply. */
     @Synchronized
-    fun interruptionReplyId(): String? = replyId
+    fun interruptionReplyId(playing: Boolean): String? =
+        replyId?.takeIf { hasReplyAudio && (playing || requestId == it) }
 
     suspend fun interrupt(
         pcm: ByteArray,
@@ -401,6 +410,7 @@ class VoiceTurns(
             requestId = null
             replyId = null
             replyText = ""
+            hasReplyAudio = false
             sink.stopAll()
             if (decision == SpokenInterruption.STOP) {
                 scope.launch { runCatching { client.cancel(previous) } }
@@ -431,6 +441,7 @@ class VoiceTurns(
         val id = replyId
         replyId = null
         replyText = ""
+        hasReplyAudio = false
         requestId = null
         if (id == null) return
         scope.launch { runCatching { client.cancel(id) } }

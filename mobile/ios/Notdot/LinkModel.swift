@@ -19,6 +19,7 @@ final class LinkModel: ObservableObject {
     @Published private(set) var route: LinkRoute = .disconnected
     @Published private(set) var computerStatus: ComputerStatus = .notLinked
     @Published private(set) var notes: [String] = []
+    @Published private(set) var orbHue: UInt16?
     /// Sensitive actions (set up, confirm, results); created once.
     private(set) var sensitive: SensitiveActionsModel!
     private let store: IdentityStore
@@ -34,6 +35,7 @@ final class LinkModel: ObservableObject {
             link = restored
             paired = record != nil
             if paired {
+                orbHue = try? store.orbHue()
                 message = "Linked; not connected"
                 computerStatus = .reconnecting
             }
@@ -58,6 +60,7 @@ final class LinkModel: ObservableObject {
             switch try await link.awaitApproval() {
             case .approved:
                 try store.savePairedRecord(await link.pairedRecord())
+                orbHue = nil
                 paired = true
                 message = "Linked"
                 await reconnect(relayOnly: false)
@@ -92,6 +95,7 @@ final class LinkModel: ObservableObject {
         route = .disconnected
         computerStatus = .removed
         notes = []
+        orbHue = nil
         message = detail
     }
 
@@ -102,6 +106,14 @@ final class LinkModel: ObservableObject {
         do {
             _ = try await readComputer { try await $0.connect(relayOnly: relayOnly) }
         } catch { report(error) }
+    }
+
+    func refreshOrbHue() async {
+        let current = link
+        guard let hue = try? await readComputer({ try await $0.readOrbHue() }),
+              link === current, hue != orbHue else { return }
+        orbHue = hue
+        try? store.saveOrbHue(hue)
     }
 
     func taskStatus() async -> PhoneTaskStatus? {

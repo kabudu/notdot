@@ -108,7 +108,8 @@ class MainActivity : ComponentActivity() {
         restoreLink()
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
-                Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, ::phoneHistory, ::phoneNotes, scenario, foreground)
+                Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, ::refreshOrbHue,
+                    ::phoneHistory, ::phoneNotes, scenario, foreground)
             }
         }
     }
@@ -116,6 +117,24 @@ class MainActivity : ComponentActivity() {
     private suspend fun taskStatus(): PhoneTaskStatus? =
         try { readComputer { it.readTaskStatus() }.takeIf { it.heading.isNotEmpty() } }
         catch (_: MobileException) { null }
+
+    private suspend fun refreshOrbHue() {
+        val link = NotdotState.link ?: return
+        val hue = try {
+            readComputer { it.readOrbHue() } ?: return
+        } catch (_: MobileException) {
+            return
+        }
+        if (NotdotState.link !== link || hue == NotdotState.orbHue.value) return
+        withContext(Dispatchers.IO) {
+            synchronized(NotdotState) {
+                if (NotdotState.link === link) {
+                    runCatching { IdentityStore.standard(this@MainActivity).saveOrbHue(hue) }
+                }
+            }
+        }
+        if (NotdotState.link === link) NotdotState.orbHue.value = hue
+    }
 
     private suspend fun phoneHistory() = readComputer { it.readPhoneHistory() }
     private suspend fun phoneNotes() = readComputer { it.listNotes() }
@@ -170,8 +189,11 @@ class MainActivity : ComponentActivity() {
             synchronized(NotdotState) {
                 if (NotdotState.link == null) {
                     NotdotState.link = restored
+                    if (paired) {
+                        NotdotState.orbHue.value = runCatching { store.orbHue() }.getOrNull()
+                        NotdotState.computerStatus.value = ComputerStatus.RECONNECTING
+                    }
                     NotdotState.linked = paired
-                    if (paired) NotdotState.computerStatus.value = ComputerStatus.RECONNECTING
                     NotdotState.setStatus(NotdotState.idleText())
                 }
             }
@@ -262,6 +284,7 @@ private fun Home(
     start: () -> Unit,
     permissions: () -> Unit,
     taskStatus: suspend () -> PhoneTaskStatus?,
+    refreshOrbHue: suspend () -> Unit,
     readHistory: suspend () -> List<PhoneHistoryTurn>,
     readNotes: suspend () -> List<String>,
     scenario: String?,
@@ -273,6 +296,7 @@ private fun Home(
     val paired by NotdotState.paired.collectAsState()
     val status by NotdotState.status.collectAsState()
     val orb by NotdotState.orb.collectAsState()
+    val orbHue by NotdotState.orbHue.collectAsState()
     val computerStatus by NotdotState.computerStatus.collectAsState()
     var tab by rememberSaveable { mutableStateOf(if (scenario != null) PhoneTab.SETTINGS else PhoneTab.TALK) }
     val settings = tab == PhoneTab.SETTINGS
@@ -298,6 +322,7 @@ private fun Home(
         }
         if (!showTask) return@LaunchedEffect
         while (true) {
+            refreshOrbHue()
             task = taskStatus()
             delay(10_000)
         }
@@ -380,6 +405,7 @@ private fun Home(
                     val update = task.takeIf { showTask }
                     Orb(
                         orb.copy(
+                            hue = orbHue?.toDouble() ?: orb.hue,
                             task = update?.task ?: orb.task,
                             offline = computerStatus != ComputerStatus.ONLINE,
                             reducedMotion = reduceMotion || !android.animation.ValueAnimator.areAnimatorsEnabled(),
@@ -589,6 +615,7 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
                     is PairResult.Approved -> {
                         store.savePairedRecord(link.pairedRecord())
                         NotdotState.link = link
+                        NotdotState.orbHue.value = null
                         NotdotState.linked = true
                         val route = link.connect(false)
                         if (route != LinkRoute.DISCONNECTED) onConnected()

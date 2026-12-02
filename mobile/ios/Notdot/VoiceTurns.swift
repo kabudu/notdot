@@ -80,6 +80,7 @@ final class VoiceTurns: @unchecked Sendable {
     private var requestId: String?
     private var replyId: String?
     private var replyText = ""
+    private var hasReplyAudio = false
 
     init(client: VoiceTurnClient, sink: ReplySink, ui: @escaping @Sendable (VoiceUi) -> Void) {
         self.client = client
@@ -91,6 +92,14 @@ final class VoiceTurns: @unchecked Sendable {
 
     /// A request is being sent or its reply is still arriving.
     var busy: Bool { lock.withLock { requestId != nil } }
+
+    /// Once a reply has started, a gap between streamed clips is still part of that reply.
+    func interruptionReplyID(playing: Bool) -> String? {
+        lock.withLock {
+            guard hasReplyAudio, let replyId, playing || requestId == replyId else { return nil }
+            return replyId
+        }
+    }
 
     /// The wake phrase was heard: start capturing the request.
     func wake() {
@@ -129,6 +138,7 @@ final class VoiceTurns: @unchecked Sendable {
         requestId = id
         replyId = id
         replyText = ""
+        hasReplyAudio = false
     }
 
     private func send(_ pcm16: Data, id: String, previous: String? = nil) {
@@ -170,9 +180,9 @@ final class VoiceTurns: @unchecked Sendable {
         if isCurrent(id) { action() }
     }
 
-    func interrupt(_ pcm: Data, allowed: @Sendable () -> Bool) async {
-        let (previous, spoken) = lock.withLock { (replyId, replyText) }
-        guard let previous, !spoken.isEmpty, allowed() else { return }
+    func interrupt(_ pcm: Data, previous: String, allowed: @Sendable () -> Bool) async {
+        let spoken = lock.withLock { replyId == previous ? replyText : nil }
+        guard let spoken, !spoken.isEmpty, allowed() else { return }
         let id = newRequestId()
         guard let decision = try? await client.probeInterrupt(id: id, pcm: pcm, reply: spoken),
               decision != .ignore else { return }
@@ -180,6 +190,7 @@ final class VoiceTurns: @unchecked Sendable {
             guard replyId == previous, allowed() else { return false }
             replyId = nil
             replyText = ""
+            hasReplyAudio = false
             requestId = nil
             sink.stopAll()
             if decision == .replace { beginReply(id) }
@@ -206,6 +217,7 @@ final class VoiceTurns: @unchecked Sendable {
         let previous = replyId
         replyId = nil
         replyText = ""
+        hasReplyAudio = false
         requestId = nil
         guard let id = previous else { return }
         Task.detached { [client] in await client.cancel(requestId: id) }
@@ -228,7 +240,9 @@ final class VoiceTurns: @unchecked Sendable {
         func replyClip(clip: UInt32, mime: String, audio: Data) {
             guard let owner else { return }
             owner.lock.withLock {
-                if owner.requestId == id { owner.sink.play(clip: clip, mime: mime, audio: audio) }
+                guard owner.requestId == id else { return }
+                owner.hasReplyAudio = true
+                owner.sink.play(clip: clip, mime: mime, audio: audio)
             }
         }
         func reconnecting(attempt: UInt32) { owner?.deliver(id) { owner?.ui(.reconnecting(attempt)) } }

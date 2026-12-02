@@ -28,6 +28,7 @@ class IdentityStore(private val dir: File, private val alias: String = "notdot-l
         fun standard(context: Context) = IdentityStore(File(context.noBackupFilesDir, "link"))
         private const val IDENTITY = "identity.sealed"
         private const val PAIRED = "paired.sealed"
+        private const val ORB_HUE = "orb-hue.sealed"
     }
 
     fun identity(): ByteArray? = open(IDENTITY)
@@ -57,8 +58,14 @@ class IdentityStore(private val dir: File, private val alias: String = "notdot-l
     fun pairedRecord(): String? = open(PAIRED)?.toString(Charsets.UTF_8)
 
     fun savePairedRecord(record: String?) {
+        File(dir, ORB_HUE).delete()
         if (record == null) File(dir, PAIRED).delete() else seal(PAIRED, record.toByteArray(Charsets.UTF_8))
     }
+
+    fun orbHue(): UShort? = open(ORB_HUE)?.toString(Charsets.UTF_8)
+        ?.toUShortOrNull()?.takeIf { it <= 360u }
+
+    fun saveOrbHue(hue: UShort) = seal(ORB_HUE, hue.toString().toByteArray(Charsets.UTF_8))
 
     /** The restored link, or an in-memory one if this phone has no identity yet. */
     fun restoreLink(): PhoneLink = identity()?.let { PhoneLink.restore(it, pairedRecord()) } ?: PhoneLink()
@@ -67,6 +74,7 @@ class IdentityStore(private val dir: File, private val alias: String = "notdot-l
     fun clear() {
         File(dir, PAIRED).delete()
         File(dir, IDENTITY).delete()
+        File(dir, ORB_HUE).delete()
         keystore().deleteEntry(alias)
     }
 

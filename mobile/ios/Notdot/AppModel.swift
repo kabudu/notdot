@@ -214,15 +214,15 @@ final class AppModel: ObservableObject {
     }
 
     private func updateReplyInterruption() {
-        guard allowInterruption, replyPlaying, !effects.microphone, AudioCapture.permitted else {
-            replyInterruption.stop(discardPending: !allowInterruption || effects.microphone || !AudioCapture.permitted)
+        let allowed = allowInterruption && !effects.microphone && AudioCapture.permitted
+        guard allowed, let replyID = voiceTurns?.interruptionReplyID(playing: replyPlaying) else {
+            replyInterruption.stop(discardPending: !allowed)
             replyMic.stop(deactivateSession: false)
             return
         }
-        guard !replyMic.isRunning else { return }
         do {
-            try replyMic.start(echoCancellation: true)
-            if replyMic.isRunning { replyInterruption.begin() }
+            if !replyMic.isRunning { try replyMic.start(echoCancellation: true) }
+            if replyMic.isRunning { replyInterruption.begin(replyID: replyID) }
         } catch {
             status = "You can tap Stop on this audio device."
         }
@@ -283,14 +283,17 @@ final class AppModel: ObservableObject {
         case .replying(let text): (mode, status) = (.speaking, text)
         case .reconnecting: (mode, status) = (.thinking, "Reconnecting to your computer…")
         case .finished(let cancelled, let hasReply):
+            updateReplyInterruption()
             let ended = conversation && !hasReply
             if cancelled || !hasReply { endConversation() }
             else { replyFinished = conversation }
             (mode, status) = (.idle, cancelled ? "Stopped." : ended ? "Conversation ended." : idleText)
         case .nothingHeard(let reason):
+            updateReplyInterruption()
             (mode, status) = (.idle, conversation ? "Conversation ended." : reason)
             endConversation()
         case .failed(let reason):
+            updateReplyInterruption()
             endConversation()
             (mode, status) = (.idle, reason)
         }

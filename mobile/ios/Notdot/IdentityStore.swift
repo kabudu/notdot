@@ -16,6 +16,7 @@ struct IdentityStore {
 
     private static let identityAccount = "phone-identity"
     private static let pairedAccount = "paired-desktop"
+    private static let orbHueAccount = "paired-orb-hue"
 
     enum Failure: Error, Equatable {
         case keychain(OSStatus)
@@ -36,13 +37,26 @@ struct IdentityStore {
     }
 
     func savePairedRecord(_ record: String?) throws {
+        try delete(Self.orbHueAccount)
         if let record { try write(Self.pairedAccount, Data(record.utf8)) } else { try delete(Self.pairedAccount) }
+    }
+
+    func orbHue() throws -> UInt16? {
+        guard let data = try read(Self.orbHueAccount),
+              let text = String(data: data, encoding: .utf8),
+              let hue = UInt16(text), hue <= 360 else { return nil }
+        return hue
+    }
+
+    func saveOrbHue(_ hue: UInt16) throws {
+        try write(Self.orbHueAccount, Data(String(hue).utf8))
     }
 
     /// Remove everything (unpair and forget this phone's identity).
     func clear() throws {
         try delete(Self.pairedAccount)
         try delete(Self.identityAccount)
+        try delete(Self.orbHueAccount)
     }
 
     private func query(_ account: String) -> [String: Any] {

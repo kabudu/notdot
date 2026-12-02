@@ -85,13 +85,19 @@ private enum CaptureError: Error { case noInput }
 final class ReplyInterruptionCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var capture: RequestCapture?
+    private var replyID: String?
     private var pending: RequestCapture?
     private var epoch = 0
 
     var isProbing: Bool { lock.withLock { pending != nil } }
 
-    func begin() {
+    func begin(replyID: String) {
         lock.withLock {
+            if self.replyID != replyID {
+                epoch &+= 1
+                self.replyID = replyID
+                capture = nil
+            }
             if capture == nil { capture = RequestCapture.interruption() }
         }
     }
@@ -99,26 +105,29 @@ final class ReplyInterruptionCapture: @unchecked Sendable {
     func stop(discardPending: Bool) {
         lock.withLock {
             capture = nil
-            if discardPending { epoch &+= 1 }
+            if discardPending {
+                epoch &+= 1
+                replyID = nil
+            }
         }
     }
 
     func feed(samples: [Float], rate: UInt32, turns: VoiceTurns, finished: @escaping @Sendable () -> Void) {
-        let candidate = lock.withLock { () -> (Int, Data)? in
-            guard let capture, pending == nil else { return nil }
+        let candidate = lock.withLock { () -> (Int, String, Data)? in
+            guard let capture, let replyID, pending == nil else { return nil }
             switch try? capture.pushSamples(samples: samples, rate: rate) {
             case .done:
                 let pcm = capture.takePcm16()
                 pending = capture
-                return (epoch, pcm)
+                return (epoch, replyID, pcm)
             case .tooLong, .noSpeech: _ = capture.takePcm16()
             default: break
             }
             return nil
         }
-        guard let (requestEpoch, pcm) = candidate else { return }
+        guard let (requestEpoch, replyID, pcm) = candidate else { return }
         Task.detached { [self] in
-            await turns.interrupt(pcm) { self.lock.withLock { self.epoch == requestEpoch } }
+            await turns.interrupt(pcm, previous: replyID) { self.lock.withLock { self.epoch == requestEpoch } }
             lock.withLock { pending = nil }
             finished()
         }

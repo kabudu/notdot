@@ -98,9 +98,11 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
         }
         return Interruption::Stop;
     }
-    if let Some(index) = heard.iter().position(|word| word == "actually")
-        && (index == 0 || (index >= 3 && echoed(&heard[..index])))
-    {
+    for (index, word) in heard.iter().enumerate() {
+        if word != "actually" || (index != 0 && (index < 3 || !echoed(&heard[..index]))) {
+            continue;
+        }
+        // A cue in the reply can precede a genuine spoken correction.
         let correction = &heard[index + 1..];
         // Require new words after the cue. A cue we played ourselves can
         // also arrive with stray words appended by the microphone.
@@ -140,6 +142,57 @@ mod interruption_tests {
                 "{heard}"
             );
         }
+    }
+
+    #[test]
+    fn a_spoken_correction_can_follow_an_echoed_actually() {
+        let reply = "Actually, bees follow the scent of flowers.";
+        assert_eq!(
+            classify_interruption(
+                "Actually, bees follow the scent. Actually, what's five plus seven?",
+                reply
+            ),
+            Interruption::Replace("Actually, what's five plus seven?".into())
+        );
+        assert_eq!(
+            classify_interruption("Actually, bees follow the scent.", reply),
+            Interruption::Ignore
+        );
+        assert_eq!(
+            classify_interruption("Actually, explain why she said actually leave.", reply),
+            Interruption::Replace("Actually, explain why she said actually leave.".into())
+        );
+    }
+
+    #[test]
+    fn later_cues_stay_ignored_when_they_can_come_from_the_reply() {
+        let reply = concat!(
+            "Actually, bees follow the scent of flowers. ",
+            "Other insects follow light. ",
+            "Actually, some flowers also use colour.",
+        );
+        for heard in [
+            reply,
+            "Actually, some flowers also use colour.",
+            "Actually, bees follow the scent. Actually, some flowers also use colour.",
+            "Bees follow the scent. Actually, some flowers.",
+            "Actually, bees follow the scent. Actually, some flowers next door.",
+            "Other insects follow light. Actually, some flowers also use colour.",
+            "That is good, actually, why do flowers bloom?",
+        ] {
+            assert_eq!(
+                classify_interruption(heard, reply),
+                Interruption::Ignore,
+                "{heard}"
+            );
+        }
+        assert_eq!(
+            classify_interruption(
+                "Actually, bees follow the scent. Actually, explain pollen, then tell me why it matters.",
+                reply,
+            ),
+            Interruption::Replace("Actually, explain pollen, then tell me why it matters.".into())
+        );
     }
 
     #[test]
