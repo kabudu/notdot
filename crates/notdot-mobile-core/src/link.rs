@@ -2307,7 +2307,7 @@ mod tests {
             recorder.heard.notified().await;
             let replacement = new_request_id();
             let correction = "Actually, tell me about the Moon";
-            backend.set_interruption(correction);
+            backend.set_interruption(&format!("Synthetic sentence 1. {correction}"));
             assert_eq!(
                 phone
                     .probe_voice_interruption(replacement.clone(), candidate.clone(), reply)

@@ -403,11 +403,32 @@ pub(crate) async fn recognise_buffered_pcm(
             "Voice access was revoked",
         ));
     }
-    let stream = backend.start_transcription(rate).await?;
+    let started = Instant::now();
+    let mut stream = backend.start_transcription(rate).await?;
+    let opened = Instant::now();
     let (_, input) = mpsc::channel(1);
-    run_stream_with_prelude(stream, rate, input, buffered_packets(rate, samples), valid)
-        .await
-        .result
+    let result = process_stream(
+        stream.as_mut(),
+        rate,
+        input,
+        buffered_packets(rate, samples),
+        valid,
+    )
+    .await;
+    let recognised = Instant::now();
+    if cfg!(debug_assertions) {
+        eprintln!(
+            "notdot phone buffered Flux: connect_ms={} recognise_ms={}",
+            opened.duration_since(started).as_millis(),
+            recognised.duration_since(opened).as_millis(),
+        );
+    }
+    // Recognition is already final. Let callers apply Stop while the
+    // transport closes independently, and bound cleanup on a stalled socket.
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(1), stream.close()).await;
+    });
+    result
 }
 #[cfg(feature = "phones")]
 fn buffered_packets(rate: u32, samples: &[i16]) -> std::collections::VecDeque<Input> {

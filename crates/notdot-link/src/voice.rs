@@ -44,15 +44,23 @@ pub enum Interruption {
 
 /// Require an explicit command and discard phrases heard in the reply itself.
 pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
-    fn words(text: &str) -> Vec<String> {
-        text.replace('’', "'")
-            .split(|c: char| !c.is_alphanumeric() && c != '\'')
-            .filter(|word| !word.is_empty())
-            .map(str::to_lowercase)
-            .collect()
-    }
-    let heard = words(transcript);
-    let spoken = words(reply);
+    let separator = |c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’');
+    let normalise = |word: &str| word.replace('’', "'").to_lowercase();
+    let mut offset = 0;
+    let (starts, heard): (Vec<_>, Vec<_>) = transcript
+        .split_inclusive(separator)
+        .filter_map(|part| {
+            let start = offset;
+            offset += part.len();
+            let word = part.trim_end_matches(separator);
+            (!word.is_empty()).then(|| (start, normalise(word)))
+        })
+        .unzip();
+    let spoken: Vec<_> = reply
+        .split(separator)
+        .filter(|word| !word.is_empty())
+        .map(normalise)
+        .collect();
     if heard.is_empty() || heard.len() > 64 || spoken.windows(heard.len()).any(|part| part == heard)
     {
         return Interruption::Ignore;
@@ -90,17 +98,16 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
         }
         return Interruption::Stop;
     }
-    if heard.len() >= 2 && heard[0] == "actually" {
-        // The remainder must include some words that were not just spoken by
-        // the app. This also rejects an echo with an added "actually".
-        let correction = &heard[1..];
-        if spoken
-            .windows(correction.len())
-            .any(|part| part == correction)
-        {
-            return Interruption::Ignore;
+    if let Some(index) = heard.iter().position(|word| word == "actually")
+        && (index == 0 || (index >= 3 && echoed(&heard[..index])))
+    {
+        let correction = &heard[index + 1..];
+        // Require new words after the cue. A cue we played ourselves can
+        // also arrive with stray words appended by the microphone.
+        let cue = &heard[index..(index + 3).min(heard.len())];
+        if !correction.is_empty() && !echoed(correction) && !echoed(cue) {
+            return Interruption::Replace(transcript[starts[index]..].trim().to_owned());
         }
-        return Interruption::Replace(transcript.trim().to_owned());
     }
     Interruption::Ignore
 }
@@ -108,6 +115,32 @@ pub fn classify_interruption(transcript: &str, reply: &str) -> Interruption {
 #[cfg(test)]
 mod interruption_tests {
     use super::{Interruption, classify_interruption};
+
+    #[test]
+    fn a_correction_after_exact_reply_echo_preserves_the_spoken_request() {
+        let reply = "Bees follow the scent. Actually, some flowers are easier to find.";
+        assert_eq!(
+            classify_interruption(
+                "Bees follow the scent. Actually, what's five plus seven?",
+                reply
+            ),
+            Interruption::Replace("Actually, what's five plus seven?".into())
+        );
+        for heard in [
+            "I was actually asking about bees.",
+            "The scent. Actually, what is five plus seven?",
+            "Bees follow the scent. Actually, some flowers.",
+            "Actually, some flowers are easier to see over there.",
+            "Actually, bees follow the scent.",
+            "Actually.",
+        ] {
+            assert_eq!(
+                classify_interruption(heard, reply),
+                Interruption::Ignore,
+                "{heard}"
+            );
+        }
+    }
 
     #[test]
     fn a_single_stop_can_be_extracted_from_verbatim_reply_echo() {
