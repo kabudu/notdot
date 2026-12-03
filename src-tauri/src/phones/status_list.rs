@@ -243,7 +243,11 @@ mod tests {
                     len += read;
                     if request[..len].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
                         std::thread::sleep(delay);
-                        let _ = stream.write_all(&response);
+                        if stream.write_all(&response).is_ok() {
+                            // Let the client inspect the headers before closing. The
+                            // oversized fixture deliberately omits its advertised body.
+                            let _ = stream.read(&mut request);
+                        }
                         break;
                     }
                 }
@@ -311,7 +315,11 @@ mod tests {
             let list = refresh_from(&test_client(TIMEOUT), &url, dir.path(), &mut state).await;
             server.join().unwrap();
             assert!(list.is_none(), "{why}");
-            assert!(state.last_error.as_deref().unwrap().contains(why) || why == "302", "{:?}", state.last_error);
+            assert!(
+                state.last_error.as_deref().unwrap().contains(why),
+                "expected {why}, got {:?}",
+                state.last_error
+            );
             assert_eq!(state.fetched_ms, before, "a failure keeps the good list");
             assert!(load_cached(dir.path()).is_some());
         }

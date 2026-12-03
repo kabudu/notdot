@@ -1058,8 +1058,10 @@ mod tests {
                 assert!(!result.to_string().contains(private));
             }
             let owner_context = state.profiles.owner();
+            let thread = uuid::Uuid::new_v4();
+            let task_key = format!("task:{thread}:owner-turn");
             owner_context.initiative.task_completed(&notdot_core::session_runtime::Completion {
-                thread_id: "private-task".into(),
+                thread_id: thread.to_string(),
                 turn_id: "owner-turn".into(),
                 title: "Private owner task".into(),
                 status: "completed".into(),
@@ -1072,11 +1074,24 @@ mod tests {
                 .read_task_status(owner_context.id.as_str().into()).await.unwrap();
             drop(owner_context);
             assert!(update["detail"].as_str().unwrap().contains("Private owner task"));
+            assert_eq!(update["receipts"][0]["key"], task_key);
+            assert_eq!(update["receipts"][0]["openable"], true);
             let status = link.call(RequestId::random(), Op::ReadTaskStatus {}, None).await.unwrap();
             assert!(matches!(
                 status,
                 ServerFrame::Done { result, .. } if result["cue"] == "none" && result["detail"] == ""
             ));
+            assert!(matches!(
+                link.call(RequestId::random(), Op::OpenTaskChat { key: task_key }, None).await.unwrap(),
+                ServerFrame::Failed { error: OpError::Forbidden, .. }
+            ));
+            let (_owner_phone, owner_link) = pair(&state, owner.as_str()).await;
+            let unknown_key = format!("task:{}:unknown-turn", uuid::Uuid::new_v4());
+            assert!(matches!(
+                owner_link.call(RequestId::random(), Op::OpenTaskChat { key: unknown_key }, None).await.unwrap(),
+                ServerFrame::Failed { error: OpError::Forbidden, .. }
+            ));
+            drop(owner_link);
             // Members cannot obtain a sensitive challenge or erase owner data.
             assert!(matches!(
                 link.call(RequestId::random(), Op::ResetMemory {}, None)

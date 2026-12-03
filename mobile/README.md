@@ -60,6 +60,26 @@ Talk also understands these requests:
   for the person using notdot. Read or clear it by saying “Read my standing
   instruction” or “Clear my standing instruction”.
 
+### Physical phone checks
+
+Use a disposable local Codex chat and a matching desktop and phone build.
+Record the phone model, OS, desktop OS and build revision with the result.
+
+1. **Receipts and recovery.** Start a task and open **Tasks**. Verify the
+   receipt moves from working to a reported result. Disconnect the phone
+   while the task runs. The last checked time should remain visible, and
+   reconnecting should refresh the receipt without starting the task again.
+2. **Handoff and sharing.** From the owner’s phone, tap **Open in Codex** and
+   verify that the computer opens the exact chat. Use **Share report** and
+   check the text in the share sheet, then cancel. On a member’s phone,
+   verify that the owner’s private receipt is absent.
+3. **Check-ins and standing instructions.** Request a check-in for the running
+   task, verify it appears in **Tasks**, then cancel it. Save a standing
+   instruction and verify the wording in **Settings**, then clear it.
+4. **Screen readers.** Repeat the Tasks navigation with TalkBack or VoiceOver
+   and larger system text. Verify the sheet announces its title, task status
+   and action labels, and that **Close** returns to Talk.
+
 ## Layout
 
 | Path | What it is |
