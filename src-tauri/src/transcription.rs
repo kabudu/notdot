@@ -333,6 +333,124 @@ async fn run_stream_with_prelude(
     stream.close().await;
     Completion { result, stats }
 }
+/// Recognise verified PCM chunks as they arrive. Channel EOF seals the
+/// upload; the caller drops this future on a partial or invalid upload.
+#[cfg(feature = "phones")]
+pub(crate) async fn recognise_phone_stream(
+    backend: &dyn notdot_voice::VoiceBackend,
+    audio: mpsc::Receiver<Vec<u8>>,
+    valid: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, VoiceError> {
+    let stream = backend
+        .start_transcription(notdot_link::voice::VOICE_RATE)
+        .await?;
+    feed_phone_stream(stream, audio, valid).await
+}
+
+#[cfg(feature = "phones")]
+async fn feed_phone_stream(
+    mut stream: Box<dyn notdot_voice::realtime::StreamingTranscriber>,
+    mut audio: mpsc::Receiver<Vec<u8>>,
+    valid: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, VoiceError> {
+    let started = Instant::now();
+    let result = async {
+        loop {
+            let packet = audio.recv().await;
+            if !valid() {
+                return Err(VoiceError::new(
+                    VoiceErrorKind::Refused,
+                    "Voice access was revoked",
+                ));
+            }
+            match packet {
+                Some(pcm) => {
+                    for chunk in pcm.chunks(2560) {
+                        stream.send(chunk).await?;
+                    }
+                }
+                None => {
+                    let sealed = Instant::now();
+                    let result = stream.commit().await;
+                    if cfg!(debug_assertions) {
+                        let ingest_ms = sealed.duration_since(started).as_millis();
+                        let finalise_ms = sealed.elapsed().as_millis();
+                        eprintln!(
+                            "notdot phone Flux: ingest_ms={ingest_ms} finalise_ms={finalise_ms}"
+                        );
+                    }
+                    return result;
+                }
+            }
+        }
+    }
+    .await;
+    stream.close().await;
+    result
+}
+
+/// Feed a completed phone capture to the same streaming recogniser as the desktop mic.
+#[cfg(feature = "phones")]
+pub(crate) async fn recognise_buffered_pcm(
+    backend: &dyn notdot_voice::VoiceBackend,
+    rate: u32,
+    samples: &[i16],
+    valid: &(dyn Fn() -> bool + Send + Sync),
+) -> Result<String, VoiceError> {
+    if !valid() {
+        return Err(VoiceError::new(
+            VoiceErrorKind::Refused,
+            "Voice access was revoked",
+        ));
+    }
+    let started = Instant::now();
+    let mut stream = backend.start_transcription(rate).await?;
+    let opened = Instant::now();
+    let (_, input) = mpsc::channel(1);
+    let result = process_stream(
+        stream.as_mut(),
+        rate,
+        input,
+        buffered_packets(rate, samples),
+        valid,
+    )
+    .await;
+    let recognised = Instant::now();
+    if cfg!(debug_assertions) {
+        eprintln!(
+            "notdot phone buffered Flux: connect_ms={} recognise_ms={}",
+            opened.duration_since(started).as_millis(),
+            recognised.duration_since(opened).as_millis(),
+        );
+    }
+    // Recognition is already final. Let callers apply Stop while the
+    // transport closes independently, and bound cleanup on a stalled socket.
+    tokio::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_secs(1), stream.close()).await;
+    });
+    result
+}
+#[cfg(feature = "phones")]
+fn buffered_packets(rate: u32, samples: &[i16]) -> std::collections::VecDeque<Input> {
+    let mut packets = std::collections::VecDeque::new();
+    for (sequence, chunk) in samples
+        .chunks((rate as usize * 80 / 1000).max(1))
+        .enumerate()
+    {
+        packets.push_back(Input::Audio {
+            sequence: sequence as u64,
+            pcm: chunk
+                .iter()
+                .flat_map(|sample| sample.to_le_bytes())
+                .collect(),
+        });
+    }
+    packets.push_back(Input::Finish {
+        sequence: packets.len() as u64,
+    });
+    packets
+}
+
 async fn process_stream(
     stream: &mut dyn notdot_voice::realtime::StreamingTranscriber,
     rate: u32,
@@ -634,6 +752,73 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "phones")]
+    #[tokio::test]
+    async fn buffered_phone_audio_is_uploaded_and_committed_once() {
+        let samples = [0x1234i16; 2590];
+        let packets = buffered_packets(16_000, &samples);
+        let lengths: Vec<_> = packets
+            .iter()
+            .filter_map(|input| match input {
+                Input::Audio { pcm, .. } => {
+                    assert!(pcm.chunks_exact(2).all(|pair| pair == [0x34, 0x12]));
+                    Some(pcm.len())
+                }
+                Input::Finish { .. } => None,
+            })
+            .collect();
+        assert_eq!(lengths, [2560, 2560, 60]);
+        let (_, input) = mpsc::channel(1);
+        let completion = run_stream_with_prelude(
+            Box::new(MockStream {
+                continuous: true,
+                commits: 0,
+                bytes: 0,
+            }),
+            16_000,
+            input,
+            packets,
+            &|| true,
+        )
+        .await;
+        assert_eq!(completion.result.unwrap(), "segment1");
+        let stats = completion.stats.unwrap();
+        assert_eq!(stats.audio_chunks, 5180);
+        assert_eq!(stats.committed_segments, 1);
+    }
+
+    #[cfg(feature = "phones")]
+    #[tokio::test]
+    async fn phone_recogniser_reads_audio_before_seal_and_commits_after() {
+        let (tx, rx) = mpsc::channel(1);
+        let reading = Arc::new(tokio::sync::Notify::new());
+        let worker = tokio::spawn({
+            let reading = reading.clone();
+            async move {
+                feed_phone_stream(
+                    Box::new(MockStream {
+                        continuous: true,
+                        commits: 0,
+                        bytes: 0,
+                    }),
+                    rx,
+                    &|| {
+                        reading.notify_one();
+                        true
+                    },
+                )
+                .await
+            }
+        });
+        tx.send(vec![0; 2560]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), reading.notified())
+            .await
+            .unwrap();
+        assert!(!worker.is_finished());
+        drop(tx);
+        assert_eq!(worker.await.unwrap().unwrap(), "segment1");
+    }
+
     #[tokio::test]
     async fn missing_middle_or_final_audio_is_rejected_instead_of_submitted() {
         for (sent, end) in [(vec![0, 2], 3), (vec![0, 1], 3)] {
