@@ -54,6 +54,9 @@ pub enum Op {
     ReadPhoneHistory {},
     ReadSettings {},
     ReadTaskStatus {},
+    OpenTaskChat {
+        key: String,
+    },
     /// Check a short utterance heard over a reply before replacing it.
     ProbeInterruption {
         #[serde(with = "crate::b64_chunk")]

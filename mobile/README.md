@@ -35,11 +35,28 @@ command is confirmed. You can also tap Stop during playback.
 
 ## Task updates
 
-When the paired computer reports a tracked task, the mobile home screen shows
-its most important update beside the orb. It can show work in progress, a task
-that needs attention, a result to review or a reported completion. Updates
-are scoped to the person bound to the phone and refresh while the app is open
-and idle. Tap to talk and ask “How are my tasks doing?” to hear your updates.
+On Talk, choose **Tasks** to see what Codex is working on, what needs your
+attention and what it reported when it finished. The sheet keeps the last
+update in the current app session while the connection recovers and shows
+when it was checked. If the computer restarts before the outcome is known,
+the receipt asks you to check the chat before sending the request again.
+
+The owner’s paired phone can open an eligible task in Codex on the computer.
+Review and approve sensitive actions there. Use **Share report** on a
+finished task to share its title, status and summary through the phone’s
+share sheet. A reported outcome reflects what Codex said about the work.
+
+Talk also understands these requests:
+
+- “Tell me when Garden plan finishes” watches a running Codex task with
+  that name. Say “Stop my task check-ins” to stop watching tasks.
+- “Check in tomorrow morning about the garden plan” schedules a reminder
+  for 9 am in the computer’s time zone. The desktop follows your quiet
+  hours and reminder preferences. The Tasks sheet lists pending check-ins.
+  Say “Cancel my check-ins” to clear pending check-ins and reminders.
+- “Save my standing instruction to keep answers brief” saves a preference
+  for the person using notdot. Read or clear it by saying “Read my standing
+  instruction” or “Clear my standing instruction”.
 
 ## Layout
 

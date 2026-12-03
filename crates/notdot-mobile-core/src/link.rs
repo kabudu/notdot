@@ -42,6 +42,25 @@ pub struct PhoneTaskStatus {
     pub task: crate::orb::OrbTask,
     pub heading: String,
     pub detail: String,
+    pub receipts: Vec<PhoneTaskReceipt>,
+    pub checkins: Vec<PhoneCheckin>,
+    pub standing_instruction: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneTaskReceipt {
+    pub key: String,
+    pub title: String,
+    pub status: String,
+    pub detail: String,
+    pub shareable: bool,
+    pub open_on_computer: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct PhoneCheckin {
+    pub message: String,
+    pub due: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -478,9 +497,59 @@ impl PhoneLink {
                     task,
                     heading: heading.to_owned(),
                     detail: result["detail"].as_str().unwrap_or("").to_owned(),
+                    receipts: result["receipts"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(20)
+                        .filter_map(|receipt| {
+                            Some(PhoneTaskReceipt {
+                                key: receipt["key"].as_str()?.to_owned(),
+                                title: receipt["title"].as_str()?.to_owned(),
+                                status: receipt["status"].as_str()?.to_owned(),
+                                detail: receipt["detail"].as_str()?.to_owned(),
+                                shareable: receipt["shareable"].as_bool().unwrap_or(false),
+                                open_on_computer: result["desktop_handoff"]
+                                    .as_bool()
+                                    .unwrap_or(false)
+                                    && receipt["openable"].as_bool().unwrap_or(false),
+                            })
+                        })
+                        .collect(),
+                    checkins: result["checkins"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .take(12)
+                        .filter_map(|checkin| {
+                            Some(PhoneCheckin {
+                                message: checkin["message"].as_str()?.to_owned(),
+                                due: checkin["due"].as_u64(),
+                            })
+                        })
+                        .collect(),
+                    standing_instruction: result["standing_instruction"]
+                        .as_str()
+                        .map(str::to_owned),
                 })
             }
             other => Err(refused(other)),
+        }
+    }
+
+    /// Ask the desktop to show a known Codex chat. Never retries navigation.
+    pub async fn open_task_chat(&self, key: String) -> Result<(), MobileError> {
+        if key.len() > 256 || !key.starts_with("task:") {
+            return Err(MobileError::Invalid {
+                detail: "Unknown task receipt.".into(),
+            });
+        }
+        match self
+            .call(RequestId::random(), Op::OpenTaskChat { key })
+            .await?
+        {
+            ServerFrame::Done { .. } => Ok(()),
+            frame => Err(refused(frame)),
         }
     }
 
@@ -1461,6 +1530,36 @@ mod tests {
             unauthorised.close().await;
             desktop.close().await;
             relay.shutdown().await.unwrap();
+        })
+        .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn opening_a_task_chat_requires_an_owner_device_and_a_valid_receipt_key() {
+        within(async {
+            let desktop = desktop().await;
+            let key = "task:00000000-0000-4000-8000-000000000001:1".to_owned();
+            let owner = PhoneLink::restore(new_identity(), None).unwrap();
+            pair(&desktop, &owner, "owner").await;
+            owner.connect(false).await.unwrap();
+            assert!(matches!(
+                owner.open_task_chat(key.clone()).await,
+                Err(MobileError::Unavailable { .. })
+            ));
+            assert!(matches!(
+                owner.open_task_chat("https://example.com".into()).await,
+                Err(MobileError::Invalid { .. })
+            ));
+            let member = PhoneLink::restore(new_identity(), None).unwrap();
+            pair(&desktop, &member, "member").await;
+            member.connect(false).await.unwrap();
+            assert!(matches!(
+                member.open_task_chat(key).await,
+                Err(MobileError::Denied { .. })
+            ));
+            owner.disconnect().await;
+            member.disconnect().await;
+            desktop.close().await;
         })
         .await;
     }

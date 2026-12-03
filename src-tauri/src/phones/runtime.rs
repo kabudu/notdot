@@ -639,7 +639,8 @@ impl Backend for AppBackend {
             } else {
                 Vec::new()
             };
-            let summary = context.initiative.phone_tasks(&context.id, live).await;
+            let (summary, receipts, checkins) =
+                context.initiative.phone_tasks(&context.id, live).await;
             let detail = summary
                 .tasks
                 .iter()
@@ -654,7 +655,73 @@ impl Backend for AppBackend {
                 })
                 .map(|task| task.description())
                 .unwrap_or_default();
-            Ok(json!({"cue":summary.cue,"detail":detail}))
+            let owner = state.speakers.roster().map_err(unavailable)?.owner() == &context.id;
+            Ok(
+                json!({"cue":summary.cue,"detail":detail,"receipts":receipts,"checkins":checkins,
+                "desktop_handoff":owner,"standing_instruction":context.initiative.standing_instruction().await}),
+            )
+        })
+    }
+    fn open_task_chat(&self, profile: String, key: String) -> BoxFuture<Result<(), OpError>> {
+        let state = self.state();
+        Box::pin(async move {
+            let state = state?;
+            let context = Self::context(&state, &profile).await?;
+            if state.speakers.roster().map_err(unavailable)?.owner() != &context.id
+                || state.context().id != context.id
+            {
+                return Err(OpError::Forbidden);
+            }
+            let runtime = context.session_runtime.lock().await.clone();
+            let live = match runtime {
+                Some(runtime) => runtime.working_tasks().await,
+                None => Vec::new(),
+            };
+            let thread = context
+                .initiative
+                .task_chat(&context.id, &key, &live)
+                .await
+                .ok_or(OpError::Forbidden)?;
+            if state.context().id != context.id
+                || state.speakers.roster().map_err(unavailable)?.owner() != &context.id
+            {
+                return Err(OpError::Forbidden);
+            }
+            let uri = format!("codex://threads/{thread}");
+            #[cfg(target_os = "macos")]
+            let mut command = {
+                let mut c = tokio::process::Command::new("/usr/bin/open");
+                c.arg(&uri);
+                c
+            };
+            #[cfg(target_os = "linux")]
+            let mut command = {
+                let mut c = tokio::process::Command::new("xdg-open");
+                c.arg(&uri);
+                c
+            };
+            #[cfg(windows)]
+            let mut command = {
+                let mut c = tokio::process::Command::new("rundll32.exe");
+                c.args(["url.dll,FileProtocolHandler", &uri])
+                    .creation_flags(0x08000000);
+                c
+            };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                command
+                    .kill_on_drop(true)
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status(),
+            )
+            .await;
+            if !matches!(result, Ok(Ok(status)) if status.success()) {
+                return Err(unavailable(
+                    "Open the named chat in Codex on your computer.",
+                ));
+            }
+            Ok(())
         })
     }
     fn read_settings(&self, profile: String) -> BoxFuture<Result<Settings, OpError>> {

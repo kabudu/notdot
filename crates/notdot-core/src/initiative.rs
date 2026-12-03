@@ -90,6 +90,7 @@ impl Entry {
         self.task.as_ref().filter(|task| {
             !self.dismissed
                 && self.expires > now
+                && task.activity != crate::task_awareness::Activity::Working
                 && (task.activity != crate::task_awareness::Activity::Finished
                     || task.outcome != crate::task_awareness::Outcome::Success
                     || now < self.created.saturating_add(8))
@@ -104,6 +105,7 @@ pub struct Journal {
     pub delivered_today: u8,
     pub last_delivery: u64,
     pub last_entry: Option<String>,
+    pub standing_instruction: Option<String>,
 }
 impl Journal {
     pub fn insert(&mut self, entry: Entry, now: u64) -> Result<(), String> {
@@ -136,6 +138,7 @@ impl Journal {
                 !e.dismissed
                     && e.origin_allowed()
                     && !e.delivered
+                    && !e.source.starts_with("watch:")
                     && e.due <= now
                     && e.expires > now
                     && (policy.behaviour != Behaviour::Reactive || e.task_report())

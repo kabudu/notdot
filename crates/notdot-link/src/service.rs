@@ -69,6 +69,11 @@ pub trait Backend: Send + Sync + 'static {
             serde_json::json!({"cue":"none","detail":""}),
         )))
     }
+    fn open_task_chat(&self, _profile: String, _key: String) -> BoxFuture<Result<(), OpError>> {
+        ready(Err(OpError::NotAvailable {
+            reason: "Open the chat in Codex on your computer.".into(),
+        }))
+    }
     fn stage_setting(
         &self,
         profile: String,
@@ -187,7 +192,19 @@ fn ready<T: Send + 'static>(value: T) -> BoxFuture<T> {
 impl Backend for Arc<SyntheticBackend> {
     fn read_task_status(&self, profile: String) -> BoxFuture<Result<serde_json::Value, OpError>> {
         let (cue, detail) = self.with(&profile, |data| data.task_status.unwrap_or(("none", "")));
-        ready(Ok(serde_json::json!({"cue": cue, "detail": detail})))
+        let receipts = if detail.is_empty() {
+            Vec::new()
+        } else {
+            vec![serde_json::json!({
+                "key": "task:00000000-0000-4000-8000-000000000001:1",
+                "title": "Sample task",
+                "status": if cue == "attention" { "Needs you" } else { "Working" },
+                "detail": detail,
+            })]
+        };
+        ready(Ok(
+            serde_json::json!({"cue":cue,"detail":detail,"receipts":receipts}),
+        ))
     }
 
     fn add_note(&self, profile: String, text: String) -> BoxFuture<Result<u64, OpError>> {
@@ -486,6 +503,7 @@ fn has_side_effect(op: &Op) -> bool {
             | Op::ResetMemory {}
             | Op::StepUpEnroll { .. }
             | Op::VoiceTurn { .. }
+            | Op::OpenTaskChat { .. }
     )
 }
 
@@ -1264,6 +1282,25 @@ impl Service {
                 }
                 match backend.read_task_status(profile).await {
                     Ok(status) => done(status),
+                    Err(error) => failed(id, error),
+                }
+            }
+            Op::OpenTaskChat { key } => {
+                if !need(Scope::Tasks)
+                    || device.device_profile != crate::pairing::DeviceProfile::Owner
+                {
+                    return failed(id, OpError::Forbidden);
+                }
+                if key.len() > 256 || !key.starts_with("task:") {
+                    return failed(
+                        id,
+                        OpError::BadRequest {
+                            reason: "Unknown task receipt.".into(),
+                        },
+                    );
+                }
+                match backend.open_task_chat(profile, key).await {
+                    Ok(()) => done(serde_json::json!({})),
                     Err(error) => failed(id, error),
                 }
             }

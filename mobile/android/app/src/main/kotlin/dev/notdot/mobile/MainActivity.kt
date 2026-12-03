@@ -125,13 +125,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme()) {
                 Home(::talk, ::startHandsFree, ::openPermissions, ::taskStatus, ::refreshOrbHue,
-                    ::phoneHistory, ::phoneNotes, scenario, foreground)
+                    ::phoneHistory, ::phoneNotes, ::openTaskChat, scenario, foreground)
             }
         }
     }
 
     private suspend fun taskStatus(): PhoneTaskStatus? =
-        try { readComputer { it.readTaskStatus() }.takeIf { it.heading.isNotEmpty() } }
+        try { readComputer { it.readTaskStatus() } }
         catch (_: MobileException) { null }
 
     private suspend fun refreshOrbHue() {
@@ -151,6 +151,8 @@ class MainActivity : ComponentActivity() {
         }
         if (NotdotState.link === link) NotdotState.orbHue.value = hue
     }
+
+    private suspend fun openTaskChat(key: String) = readComputer { it.openTaskChat(key) }
 
     private suspend fun phoneHistory() = readComputer { it.readPhoneHistory() }
     private suspend fun phoneNotes() = readComputer { it.listNotes() }
@@ -305,6 +307,7 @@ private fun Home(
     refreshOrbHue: suspend () -> Unit,
     readHistory: suspend () -> List<PhoneHistoryTurn>,
     readNotes: suspend () -> List<String>,
+    openTaskChat: suspend (String) -> Unit,
     scenario: String?,
     foreground: Boolean,
 ) {
@@ -321,6 +324,15 @@ private fun Home(
     val talkTab = tab == PhoneTab.TALK
     var linking by rememberSaveable { mutableStateOf(scenario != null) }
     var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
+    var taskChecked by remember { mutableStateOf<Long?>(null) }
+    var showingTasks by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(paired, linking) {
+        if (!paired || linking) {
+            task = null
+            taskChecked = null
+            showingTasks = false
+        }
+    }
     val context = LocalContext.current
     val preferences = remember(context) { context.getSharedPreferences("appearance", android.content.Context.MODE_PRIVATE) }
     var reduceMotion by remember { mutableStateOf(preferences.getBoolean("reduce_motion", false)) }
@@ -333,17 +345,20 @@ private fun Home(
         TalkPath.allowInterruption(allowInterruption && permitted)
     }
     val showTask = foreground && paired && talkTab && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
-    LaunchedEffect(showTask, paired, settings, linking) {
-        if (!paired || !talkTab || linking) {
-            task = null
-            return@LaunchedEffect
-        }
-        if (!showTask) return@LaunchedEffect
+    val refreshTasks = showTask || (foreground && paired && settings && !linking)
+    LaunchedEffect(refreshTasks) {
+        if (!refreshTasks) return@LaunchedEffect
         while (true) {
             refreshOrbHue()
-            task = taskStatus()
+            taskStatus()?.let {
+                task = it
+                taskChecked = System.currentTimeMillis()
+            }
             delay(10_000)
         }
+    }
+    if (showingTasks && paired) {
+        PhoneTasksSheet(task, taskChecked, computerStatus, openTaskChat, { showingTasks = false })
     }
     BackHandler(enabled = linking || !talkTab) {
         if (linking) linking = false else tab = PhoneTab.TALK
@@ -391,6 +406,7 @@ private fun Home(
                     MobileSettings(
                         paired = paired,
                         linkedComputer = { linking = true },
+                        standingInstruction = task?.standingInstruction,
                         permissions = permissions,
                         interruptReplies = interruptReplies,
                         setInterruptReplies = {
@@ -420,7 +436,7 @@ private fun Home(
                         }
                     }
                 } else {
-                    val update = task.takeIf { showTask }
+                    val update = task.takeIf { showTask && computerStatus == ComputerStatus.ONLINE }
                     Orb(
                         orb.copy(
                             hue = orbHue?.toDouble() ?: orb.hue,
@@ -430,14 +446,17 @@ private fun Home(
                         ),
                         Modifier.height(orbHeight).fillMaxWidth(),
                     )
-                    update?.let { statusUpdate ->
-                        Card(Modifier.fillMaxWidth()) {
+                    update?.takeIf { it.heading.isNotEmpty() }?.let { statusUpdate ->
+                        Card(onClick = { showingTasks = true }, modifier = Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(statusUpdate.heading, style = MaterialTheme.typography.titleSmall)
                                 Text(statusUpdate.detail, style = MaterialTheme.typography.bodySmall, maxLines = 3)
-                                Text("Ask “How are my tasks doing?”", style = MaterialTheme.typography.labelMedium)
+                                Text("View tasks", style = MaterialTheme.typography.labelMedium)
                             }
                         }
+                    }
+                    if (showTask && update?.heading.isNullOrEmpty()) {
+                        TextButton({ showingTasks = true }, Modifier.heightIn(min = 48.dp)) { Text("Tasks") }
                     }
                     val voiceStatus = when {
                         conversation && talking == TalkState.LISTENING -> "Listening · say ‘That’s all’ to end"
@@ -545,6 +564,7 @@ private fun <T> PhoneLibrary(
 private fun MobileSettings(
     paired: Boolean,
     linkedComputer: () -> Unit,
+    standingInstruction: String?,
     permissions: () -> Unit,
     interruptReplies: Boolean,
     setInterruptReplies: (Boolean) -> Unit,
@@ -568,6 +588,9 @@ private fun MobileSettings(
     Text("Appearance", style = MaterialTheme.typography.titleMedium)
     SettingsSwitch("Reduce orb motion", reduceMotion, setReduceMotion)
     HorizontalDivider()
+    Text("Standing instruction", style = MaterialTheme.typography.titleMedium)
+    Text(standingInstruction ?: "Say “Save my standing instruction” followed by what you want notdot to remember for conversations.")
+    if (standingInstruction != null) Text("Say “Clear my standing instruction” to remove it.")
     Text("Permissions", style = MaterialTheme.typography.titleMedium)
     OutlinedButton(permissions, Modifier.heightIn(min = 48.dp)) { Text("App permissions") }
     if (BuildConfig.DEBUG && BuildConfig.PERSONAL_WAKE_LAB) {

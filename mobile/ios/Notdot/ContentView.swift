@@ -17,6 +17,8 @@ struct ContentView: View {
     @AppStorage("interruptReplies") private var interruptReplies = false
     @AppStorage("reduceOrbMotion") private var reduceMotion = false
     @State private var taskStatus: PhoneTaskStatus?
+    @State private var taskCheckedAt: Date?
+    @State private var showingTasks = false
     @State private var tab: Tab = Self.openSensitive ? .settings : .talk
     @State private var showingLink = Self.openSensitive
     #if DEBUG
@@ -65,17 +67,35 @@ struct ContentView: View {
         }
         .onChange(of: link.paired) { _, paired in
             if paired && tab != .settings { showingLink = false }
+            if !paired {
+                taskStatus = nil
+                taskCheckedAt = nil
+                showingTasks = false
+            }
+        }
+        .onChange(of: showingLink) { _, open in
+            if open {
+                taskStatus = nil
+                taskCheckedAt = nil
+            }
+        }
+        .sheet(isPresented: $showingTasks) {
+            PhoneTasksSheet(snapshot: taskStatus, checked: taskCheckedAt,
+                            online: link.computerStatus == .online, openChat: link.openTaskChat)
         }
         .sheet(isPresented: $showingLink) { PairingView(link: link) }
         .task(id: allowInterruption) { model.setReplyInterruption(allowInterruption) }
-        .task(id: showTask) {
-            guard showTask else { taskStatus = nil; return }
+        .task(id: refreshTasks) {
+            guard refreshTasks else { return }
             while !Task.isCancelled {
                 await link.refreshOrbHue()
                 guard !Task.isCancelled else { return }
                 let status = await link.taskStatus()
                 guard !Task.isCancelled else { return }
-                taskStatus = status
+                if let status {
+                    taskStatus = status
+                    taskCheckedAt = Date()
+                }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             }
         }
@@ -92,15 +112,20 @@ struct ContentView: View {
                         OrbView(state: taskOrb)
                             .frame(maxWidth: .infinity)
                             .frame(height: min(320, max(140, geometry.size.height * 0.44)))
-                        if showTask, let taskStatus, !taskStatus.heading.isEmpty {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(taskStatus.heading).font(.headline)
-                                Text(taskStatus.detail).font(.subheadline).lineLimit(3)
-                                Text("Ask “How are my tasks doing?”").font(.caption)
+                        if showTask, link.computerStatus == .online, let taskStatus, !taskStatus.heading.isEmpty {
+                            Button { showingTasks = true } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(taskStatus.heading).font(.headline)
+                                    Text(taskStatus.detail).font(.subheadline).lineLimit(3)
+                                    Text("View tasks").font(.caption)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(14)
-                            .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                            .buttonStyle(.plain)
+                        } else if showTask {
+                            Button("Tasks") { showingTasks = true }.frame(minHeight: 44)
                         }
                         if talkStatus != "Tap to talk" {
                             Text(talkStatus)
@@ -157,6 +182,14 @@ struct ContentView: View {
                 Section("Appearance") {
                     Toggle("Reduce orb motion", isOn: $reduceMotion)
                 }
+                Section("Standing instruction") {
+                    if let instruction = taskStatus?.standingInstruction {
+                        Text(instruction)
+                        Text("Say “Clear my standing instruction” to remove it.")
+                    } else {
+                        Text("Say “Save my standing instruction” followed by what you want notdot to remember for conversations.")
+                    }
+                }
                 Section("Permissions") {
                     Button("App permissions") {
                         if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
@@ -176,12 +209,16 @@ struct ContentView: View {
             model.talk == .idle && !model.effects.surface && !model.conversation
     }
 
+    private var refreshTasks: Bool {
+        showTask || (scenePhase == .active && link.paired && tab == .settings && !showingLink)
+    }
+
     private var taskOrb: OrbState {
         var orb = model.orb
         if let hue = link.orbHue { orb.hue = Double(hue) }
         orb.reducedMotion = reduceMotion || systemReduceMotion
         orb.offline = link.computerStatus != .online
-        if showTask, let taskStatus { orb.task = taskStatus.task }
+        if showTask, link.computerStatus == .online, let taskStatus { orb.task = taskStatus.task }
         return orb
     }
 
@@ -453,6 +490,80 @@ private struct PairingScanner: UIViewControllerRepresentable {
         func dataScanner(_ scanner: DataScannerViewController,
                          becameUnavailableWithError error: DataScannerViewController.ScanningUnavailable) {
             finish(nil)
+        }
+    }
+}
+
+private struct PhoneTasksSheet: View {
+    let snapshot: PhoneTaskStatus?
+    let checked: Date?
+    let online: Bool
+    let openChat: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var opening = false
+    @State private var feedback: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let checked {
+                    let time = checked.formatted(date: .abbreviated, time: .shortened)
+                    Text(online ? "Last checked \(time)." : "Last checked \(time). Waiting to reconnect.")
+                        .accessibilityAddTraits(.updatesFrequently)
+                } else {
+                    Text("Waiting for your computer.")
+                }
+                if let feedback { Text(feedback).accessibilityAddTraits(.updatesFrequently) }
+                if let snapshot {
+                    if snapshot.receipts.isEmpty { Text("No tasks to show.") }
+                    ForEach(snapshot.receipts, id: \.key) { receipt in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(receipt.title).font(.headline).accessibilityAddTraits(.isHeader)
+                            Text(receipt.status).font(.subheadline)
+                            Text(receipt.detail)
+                            if receipt.openOnComputer {
+                                Button("Open in Codex") {
+                                    opening = true
+                                    Task {
+                                        defer { opening = false }
+                                        do {
+                                            try await openChat(receipt.key)
+                                            feedback = "Sent to Codex on your computer."
+                                        } catch {
+                                            feedback = "Couldn’t open the chat. Open it in Codex on your computer."
+                                        }
+                                    }
+                                }
+                                .disabled(!online || opening)
+                                .frame(minHeight: 44)
+                            }
+                            if receipt.shareable {
+                                ShareLink(item: "\(receipt.title)\n\(receipt.status)\n\(receipt.detail)") {
+                                    Text("Share report")
+                                }
+                                .frame(minHeight: 44)
+                            }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    if !snapshot.checkins.isEmpty {
+                        Section("Check-ins") {
+                            ForEach(Array(snapshot.checkins.enumerated()), id: \.offset) { _, entry in
+                                VStack(alignment: .leading) {
+                                    Text(entry.message)
+                                    if let due = entry.due {
+                                        Text(Date(timeIntervalSince1970: Double(due)), format: .dateTime.month().day().hour().minute())
+                                            .font(.caption)
+                                    }
+                                }
+                            }
+                            Text("Say “Stop my task check-ins” to stop watching tasks.").font(.caption)
+                        }
+                    }
+                }
+            }
+            .navigationTitle("Tasks")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Close") { dismiss() } } }
         }
     }
 }

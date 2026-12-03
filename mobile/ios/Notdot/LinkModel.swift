@@ -120,6 +120,10 @@ final class LinkModel: ObservableObject {
         try? await readComputer { try await $0.readTaskStatus() }
     }
 
+    func openTaskChat(_ key: String) async throws {
+        try await readComputer { try await $0.openTaskChat(key: key) }
+    }
+
     func readHistory() async throws -> [PhoneHistoryTurn] {
         try await readComputer { try await $0.readPhoneHistory() }
     }

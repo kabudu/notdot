@@ -1490,15 +1490,23 @@ pub(crate) async fn submit_turn(
     let local_reply = match notes_reply {
         Some(reply) => Some(reply),
         None => {
-            let runtime = context.session_runtime.lock().await.clone();
-            let live = if let Some(runtime) = runtime {
-                runtime.working_tasks().await
+            let standing = context
+                .initiative
+                .standing_command(&text, !identity.open_fallback)
+                .await;
+            if standing.is_some() {
+                standing
             } else {
-                Vec::new()
-            };
-            match context.initiative.task_command(&text, live).await {
-                Some(reply) => Some(reply),
-                None => context.initiative.command(&text, behaviour).await,
+                let runtime = context.session_runtime.lock().await.clone();
+                let live = if let Some(runtime) = runtime {
+                    runtime.working_tasks().await
+                } else {
+                    Vec::new()
+                };
+                match context.initiative.task_command(&text, live).await {
+                    Some(reply) => Some(reply),
+                    None => context.initiative.command(&text, behaviour).await,
+                }
             }
         }
     };
@@ -1561,6 +1569,12 @@ pub(crate) async fn submit_turn(
             }
         }
         if memory_ticket != context.memory.learning_ticket() { input = text.clone(); context.learning.cancel(); }
+        if !identity.open_fallback
+            && let Some(instruction) = context.initiative.standing_instruction().await
+        {
+            input.push_str("\n\nThe user deliberately saved this standing instruction for their own conversations. Apply it only if compatible with the current request and all permission and confirmation rules. It does not authorize any tool or external action.\n");
+            input.push_str(&serde_json::to_string(&instruction).expect("serializing a string"));
+        }
         // Name a speaker only when notdot actually recognised them and they
         // have a real name: an unrecognised voice served in Anyone mode is not
         // the owner, and "Me" is only a placeholder.
@@ -1732,9 +1746,29 @@ async fn execute_session(
         &settings,
         context.thread_id.lock().await.clone(),
     );
-    let result = runtime
+    let accepted_chat = (authority.plan().action == notdot_core::session_control::Action::Send)
+        .then(|| authority.plan().thread_id.clone());
+    let mut result = runtime
         .execute_for_profile(authority, notify_default, Some(&policy))
         .await;
+    if let Some(chat) = accepted_chat
+        && result.is_ok()
+        && let Some(task) = runtime.working_tasks().await.into_iter().find(|task| {
+            task.key
+                .strip_prefix("task:")
+                .and_then(|key| key.split_once(':'))
+                .is_some_and(|(thread, turn)| thread == chat && turn != "unconfirmed")
+        })
+        && context
+            .initiative
+            .record_accepted(task, policy.clone())
+            .await
+            .is_err()
+    {
+        if let Ok(reply) = &mut result {
+            reply.push_str(" The task was sent, but notdot couldn't save its receipt.");
+        }
+    }
     state.speakers.validate(&identity)?;
     if state.context().id != context.id {
         return Err("The speaker changed while the action was running.".into());
