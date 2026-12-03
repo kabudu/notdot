@@ -1497,13 +1497,25 @@ pub(crate) async fn submit_turn(
             if standing.is_some() {
                 standing
             } else {
-                let runtime = context.session_runtime.lock().await.clone();
-                let live = if let Some(runtime) = runtime {
-                    runtime.working_tasks().await
-                } else {
-                    Vec::new()
+                let live = async {
+                    let runtime = context.session_runtime.lock().await.clone();
+                    if let Some(runtime) = runtime {
+                        runtime.working_tasks().await
+                    } else {
+                        Vec::new()
+                    }
                 };
-                match context.initiative.task_command(&text, live).await {
+                let policy = notdot_core::chat_tools::ChatPolicy {
+                    roster_path: state.path.with_file_name("profiles.json"),
+                    turn: identity.clone(),
+                    global_mode: mode,
+                    companion_thread: None,
+                };
+                match context
+                    .initiative
+                    .task_command(&text, live, Some(&policy))
+                    .await
+                {
                     Some(reply) => Some(reply),
                     None => context.initiative.command(&text, behaviour).await,
                 }
@@ -1764,10 +1776,9 @@ async fn execute_session(
             .record_accepted(task, policy.clone())
             .await
             .is_err()
+        && let Ok(reply) = &mut result
     {
-        if let Ok(reply) = &mut result {
-            reply.push_str(" The task was sent, but notdot couldn't save its receipt.");
-        }
+        reply.push_str(" The task was sent, but notdot couldn't save its receipt.");
     }
     state.speakers.validate(&identity)?;
     if state.context().id != context.id {

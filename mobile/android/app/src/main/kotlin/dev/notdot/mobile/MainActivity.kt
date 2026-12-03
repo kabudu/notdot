@@ -325,11 +325,13 @@ private fun Home(
     var linking by rememberSaveable { mutableStateOf(scenario != null) }
     var task by remember { mutableStateOf<PhoneTaskStatus?>(null) }
     var taskChecked by remember { mutableStateOf<Long?>(null) }
+    var taskRefreshFailed by remember { mutableStateOf(false) }
     var showingTasks by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(paired, linking) {
         if (!paired || linking) {
             task = null
             taskChecked = null
+            taskRefreshFailed = false
             showingTasks = false
         }
     }
@@ -346,19 +348,27 @@ private fun Home(
     }
     val showTask = foreground && paired && talkTab && !linking && talking == TalkState.IDLE && !effects.surface && !conversation
     val refreshTasks = showTask || (foreground && paired && settings && !linking)
-    LaunchedEffect(refreshTasks) {
+    LaunchedEffect(refreshTasks, talkTab) {
         if (!refreshTasks) return@LaunchedEffect
-        while (true) {
-            refreshOrbHue()
-            taskStatus()?.let {
-                task = it
+        do {
+            val snapshot = taskStatus()
+            taskRefreshFailed = snapshot == null
+            if (snapshot != null) {
+                task = snapshot
                 taskChecked = System.currentTimeMillis()
             }
-            delay(10_000)
+            if (talkTab) delay(10_000)
+        } while (talkTab)
+    }
+    LaunchedEffect(showTask) {
+        if (!showTask) return@LaunchedEffect
+        while (true) {
+            refreshOrbHue()
+            delay(30_000)
         }
     }
     if (showingTasks && paired) {
-        PhoneTasksSheet(task, taskChecked, computerStatus, openTaskChat, { showingTasks = false })
+        PhoneTasksSheet(task, taskChecked, computerStatus, taskRefreshFailed, openTaskChat, { showingTasks = false })
     }
     BackHandler(enabled = linking || !talkTab) {
         if (linking) linking = false else tab = PhoneTab.TALK
@@ -436,7 +446,7 @@ private fun Home(
                         }
                     }
                 } else {
-                    val update = task.takeIf { showTask && computerStatus == ComputerStatus.ONLINE }
+                    val update = task.takeIf { showTask && !taskRefreshFailed && computerStatus == ComputerStatus.ONLINE }
                     Orb(
                         orb.copy(
                             hue = orbHue?.toDouble() ?: orb.hue,

@@ -18,6 +18,7 @@ struct ContentView: View {
     @AppStorage("reduceOrbMotion") private var reduceMotion = false
     @State private var taskStatus: PhoneTaskStatus?
     @State private var taskCheckedAt: Date?
+    @State private var taskRefreshFailed = false
     @State private var showingTasks = false
     @State private var tab: Tab = Self.openSensitive ? .settings : .talk
     @State private var showingLink = Self.openSensitive
@@ -70,6 +71,7 @@ struct ContentView: View {
             if !paired {
                 taskStatus = nil
                 taskCheckedAt = nil
+                taskRefreshFailed = false
                 showingTasks = false
             }
         }
@@ -77,26 +79,35 @@ struct ContentView: View {
             if open {
                 taskStatus = nil
                 taskCheckedAt = nil
+                taskRefreshFailed = false
             }
         }
         .sheet(isPresented: $showingTasks) {
             PhoneTasksSheet(snapshot: taskStatus, checked: taskCheckedAt,
-                            online: link.computerStatus == .online, openChat: link.openTaskChat)
+                            online: link.computerStatus == .online, refreshFailed: taskRefreshFailed, openChat: link.openTaskChat)
         }
         .sheet(isPresented: $showingLink) { PairingView(link: link) }
         .task(id: allowInterruption) { model.setReplyInterruption(allowInterruption) }
-        .task(id: refreshTasks) {
-            guard refreshTasks else { return }
-            while !Task.isCancelled {
-                await link.refreshOrbHue()
-                guard !Task.isCancelled else { return }
+        .task(id: refreshTaskTab) {
+            guard refreshTaskTab != nil else { return }
+            repeat {
                 let status = await link.taskStatus()
                 guard !Task.isCancelled else { return }
+                taskRefreshFailed = status == nil
                 if let status {
                     taskStatus = status
                     taskCheckedAt = Date()
                 }
-                do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                if tab == .talk {
+                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
+                }
+            } while tab == .talk
+        }
+        .task(id: showTask) {
+            guard showTask else { return }
+            while !Task.isCancelled {
+                await link.refreshOrbHue()
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
             }
         }
     }
@@ -112,7 +123,7 @@ struct ContentView: View {
                         OrbView(state: taskOrb)
                             .frame(maxWidth: .infinity)
                             .frame(height: min(320, max(140, geometry.size.height * 0.44)))
-                        if showTask, link.computerStatus == .online, let taskStatus, !taskStatus.heading.isEmpty {
+                        if showTask, !taskRefreshFailed, link.computerStatus == .online, let taskStatus, !taskStatus.heading.isEmpty {
                             Button { showingTasks = true } label: {
                                 VStack(alignment: .leading, spacing: 4) {
                                     Text(taskStatus.heading).font(.headline)
@@ -209,8 +220,10 @@ struct ContentView: View {
             model.talk == .idle && !model.effects.surface && !model.conversation
     }
 
-    private var refreshTasks: Bool {
-        showTask || (scenePhase == .active && link.paired && tab == .settings && !showingLink)
+    private var refreshTaskTab: Tab? {
+        if showTask { return .talk }
+        if scenePhase == .active && link.paired && tab == .settings && !showingLink { return .settings }
+        return nil
     }
 
     private var taskOrb: OrbState {
@@ -218,7 +231,7 @@ struct ContentView: View {
         if let hue = link.orbHue { orb.hue = Double(hue) }
         orb.reducedMotion = reduceMotion || systemReduceMotion
         orb.offline = link.computerStatus != .online
-        if showTask, link.computerStatus == .online, let taskStatus { orb.task = taskStatus.task }
+        if showTask, !taskRefreshFailed, link.computerStatus == .online, let taskStatus { orb.task = taskStatus.task }
         return orb
     }
 
@@ -494,26 +507,26 @@ private struct PairingScanner: UIViewControllerRepresentable {
     }
 }
 
-private struct PhoneTasksSheet: View {
+struct PhoneTasksSheet: View {
     let snapshot: PhoneTaskStatus?
     let checked: Date?
     let online: Bool
+    let refreshFailed: Bool
     let openChat: (String) async throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var opening = false
-    @State private var feedback: String?
+    @State private var feedback: (key: String, message: String)?
 
     var body: some View {
         NavigationStack {
             List {
-                if let checked {
-                    let time = checked.formatted(date: .abbreviated, time: .shortened)
-                    Text(online ? "Last checked \(time)." : "Last checked \(time). Waiting to reconnect.")
-                        .accessibilityAddTraits(.updatesFrequently)
-                } else {
-                    Text("Waiting for your computer.")
+                if !online || refreshFailed {
+                    Text(online ? "Task updates are unavailable. Trying again." : "Waiting for your computer.")
                 }
-                if let feedback { Text(feedback).accessibilityAddTraits(.updatesFrequently) }
+                if snapshot == nil && online && !refreshFailed { Text("Checking for tasks…") }
+                if let checked {
+                    Text("Last checked \(checked.formatted(date: .abbreviated, time: .shortened)).")
+                }
                 if let snapshot {
                     if snapshot.receipts.isEmpty { Text("No tasks to show.") }
                     ForEach(snapshot.receipts, id: \.key) { receipt in
@@ -521,27 +534,32 @@ private struct PhoneTasksSheet: View {
                             Text(receipt.title).font(.headline).accessibilityAddTraits(.isHeader)
                             Text(receipt.status).font(.subheadline)
                             Text(receipt.detail)
-                            if receipt.openOnComputer {
-                                Button("Open in Codex") {
+                            if receipt.openOnComputer && online && !refreshFailed {
+                                Button {
                                     opening = true
                                     Task {
                                         defer { opening = false }
                                         do {
                                             try await openChat(receipt.key)
-                                            feedback = "Sent to Codex on your computer."
+                                            feedback = (receipt.key, "Asked your computer to open this chat.")
                                         } catch {
-                                            feedback = "Couldn’t open the chat. Open it in Codex on your computer."
+                                            feedback = (receipt.key, "Couldn’t open the chat. Open it in Codex on your computer.")
                                         }
                                     }
+                                } label: {
+                                    Text("Open in Codex").frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .disabled(!online || opening)
-                                .frame(minHeight: 44)
+                                .disabled(opening)
                             }
                             if receipt.shareable {
                                 ShareLink(item: "\(receipt.title)\n\(receipt.status)\n\(receipt.detail)") {
-                                    Text("Share report")
+                                    Text("Share report").frame(minHeight: 44)
+                                        .contentShape(Rectangle())
                                 }
-                                .frame(minHeight: 44)
+                            }
+                            if let feedback, feedback.key == receipt.key {
+                                Text(feedback.message).accessibilityAddTraits(.updatesFrequently)
                             }
                         }
                         .buttonStyle(.borderless)

@@ -40,6 +40,8 @@ attention and what it reported when it finished. The sheet keeps the last
 update in the current app session while the connection recovers and shows
 when it was checked. If the computer restarts before the outcome is known,
 the receipt asks you to check the chat before sending the request again.
+A task check-in shows that it is waiting for a status update if notdot can
+no longer see the running task.
 
 The owner’s paired phone can open an eligible task in Codex on the computer.
 Review and approve sensitive actions there. Use **Share report** on a

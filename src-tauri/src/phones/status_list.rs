@@ -231,10 +231,22 @@ mod tests {
                 stream
                     .set_write_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
-                let mut buf = [0u8; 1024];
-                let _ = stream.read(&mut buf);
-                std::thread::sleep(delay);
-                let _ = stream.write_all(&response);
+                let mut request = [0u8; 4096];
+                let mut len = 0;
+                while len < request.len() {
+                    let Ok(read) = stream.read(&mut request[len..]) else {
+                        return;
+                    };
+                    if read == 0 {
+                        return;
+                    }
+                    len += read;
+                    if request[..len].windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                        std::thread::sleep(delay);
+                        let _ = stream.write_all(&response);
+                        break;
+                    }
+                }
             }
         });
         (url, handle)

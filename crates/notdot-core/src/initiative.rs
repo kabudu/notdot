@@ -70,12 +70,23 @@ impl Entry {
     /// delivery additionally binds this origin to the active profile context.
     pub fn origin_allowed(&self) -> bool {
         self.profile_origin.as_ref().is_none_or(|policy| {
-            if let Some(task) = self.source.strip_prefix("task:") {
+            policy
+                .roster()
+                .is_ok_and(|roster| self.origin_allowed_with(&roster))
+        })
+    }
+
+    pub fn origin_allowed_with(&self, roster: &crate::profiles::Roster) -> bool {
+        self.profile_origin.as_ref().is_none_or(|policy| {
+            let source = self.source.strip_prefix("watch:").unwrap_or(&self.source);
+            if let Some(task) = source.strip_prefix("task:") {
                 task.split_once(':').is_some_and(|(thread, _)| {
-                    policy.check(thread, crate::profiles::ChatOp::Read).is_ok()
+                    policy
+                        .check_with_roster(roster, thread, crate::profiles::ChatOp::Read)
+                        .is_ok()
                 })
             } else {
-                policy.roster().is_ok()
+                roster.validate_lock(&policy.turn).is_ok()
             }
         })
     }

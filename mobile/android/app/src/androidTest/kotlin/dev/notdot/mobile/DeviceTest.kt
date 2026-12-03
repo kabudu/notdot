@@ -3,6 +3,7 @@ package dev.notdot.mobile
 import android.opengl.EGL14
 import android.opengl.GLES20
 import android.content.Intent
+import android.graphics.Bitmap
 import android.os.SystemClock
 import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
@@ -243,7 +244,7 @@ class DeviceTest {
                     for (index in 0 until node.childCount) node.getChild(index)?.let { yieldAll(nodes(it)) }
                 }
                 val automation = instrumentation.uiAutomation
-                suspend fun findLabel(label: String): AccessibilityNodeInfo {
+                suspend fun findLabel(label: String, scroll: Boolean = false): AccessibilityNodeInfo {
                     var found: AccessibilityNodeInfo? = null
                     var visible = emptyList<String>()
                     withTimeoutOrNull(10_000) {
@@ -253,6 +254,10 @@ class DeviceTest {
                                 val items = nodes(root).toList()
                                 found = items.firstOrNull { it.text?.toString() == label || it.contentDescription?.toString() == label }
                                 visible = items.mapNotNull { it.text?.toString() }
+                                if (scroll && found == null) {
+                                    items.firstOrNull { it.isScrollable }
+                                        ?.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+                                }
                             }
                             if (found == null) delay(150)
                         }
@@ -271,16 +276,21 @@ class DeviceTest {
                 click("View tasks")
                 findLabel("Tasks")
                 findLabel("Sample task")
+                if (InstrumentationRegistry.getArguments().getString("notdotTaskScreenshot") == "true") {
+                    val screenshot = checkNotNull(automation.takeScreenshot())
+                    val output = File(instrumentation.targetContext.filesDir, "task-sheet-qa.png")
+                    output.outputStream().use { screenshot.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
                 click("Close")
                 click("Notes")
                 findLabel("Synthetic note")
                 click("History")
                 findLabel("No conversations yet.")
                 click("Settings")
-                findLabel("Reduce orb motion")
                 click("Linked computer")
                 findLabel("Scan QR code")
                 click("Back to Settings")
+                findLabel("Reduce orb motion", scroll = true)
                 click("Talk")
                 findLabel("Tap to talk")
 

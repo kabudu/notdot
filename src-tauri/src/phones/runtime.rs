@@ -639,8 +639,11 @@ impl Backend for AppBackend {
             } else {
                 Vec::new()
             };
-            let (summary, receipts, checkins) =
-                context.initiative.phone_tasks(&context.id, live).await;
+            let roster = state.speakers.roster().map_err(unavailable)?;
+            let (summary, receipts, checkins) = context
+                .initiative
+                .phone_tasks(&context.id, &roster, live)
+                .await;
             let detail = summary
                 .tasks
                 .iter()
@@ -655,7 +658,7 @@ impl Backend for AppBackend {
                 })
                 .map(|task| task.description())
                 .unwrap_or_default();
-            let owner = state.speakers.roster().map_err(unavailable)?.owner() == &context.id;
+            let owner = roster.owner() == &context.id;
             Ok(
                 json!({"cue":summary.cue,"detail":detail,"receipts":receipts,"checkins":checkins,
                 "desktop_handoff":owner,"standing_instruction":context.initiative.standing_instruction().await}),
@@ -666,6 +669,7 @@ impl Backend for AppBackend {
         let state = self.state();
         Box::pin(async move {
             let state = state?;
+            let gate = state.send_gate.try_lock().map_err(|_| OpError::Busy)?;
             let context = Self::context(&state, &profile).await?;
             if state.speakers.roster().map_err(unavailable)?.owner() != &context.id
                 || state.context().id != context.id
@@ -702,20 +706,26 @@ impl Backend for AppBackend {
             };
             #[cfg(windows)]
             let mut command = {
-                let mut c = tokio::process::Command::new("rundll32.exe");
+                let system = std::env::var_os("SystemRoot")
+                    .map(std::path::PathBuf::from)
+                    .filter(|path| path.is_absolute())
+                    .ok_or_else(|| unavailable("Open the named chat in Codex on your computer."))?
+                    .join("System32");
+                let mut c = tokio::process::Command::new(system.join("rundll32.exe"));
+                c.current_dir(system);
                 c.args(["url.dll,FileProtocolHandler", &uri])
                     .creation_flags(0x08000000);
                 c
             };
-            let result = tokio::time::timeout(
-                std::time::Duration::from_secs(5),
-                command
-                    .kill_on_drop(true)
-                    .stdout(std::process::Stdio::null())
-                    .stderr(std::process::Stdio::null())
-                    .status(),
-            )
-            .await;
+            let mut child = command
+                .kill_on_drop(true)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|_| unavailable("Open the named chat in Codex on your computer."))?;
+            drop(gate);
+            let result =
+                tokio::time::timeout(std::time::Duration::from_secs(5), child.wait()).await;
             if !matches!(result, Ok(Ok(status)) if status.success()) {
                 return Err(unavailable(
                     "Open the named chat in Codex on your computer.",

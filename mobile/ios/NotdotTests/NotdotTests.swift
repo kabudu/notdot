@@ -1,4 +1,5 @@
 import AVFoundation
+import SwiftUI
 import XCTest
 @testable import Notdot
 
@@ -685,5 +686,42 @@ final class TapToTalkTests: XCTestCase {
         XCTAssertFalse(gate.suppressed)
         XCTAssertTrue(gate.resumed())
         XCTAssertFalse(gate.resumed())
+    }
+}
+
+
+final class PhoneTasksVisualTests: XCTestCase {
+    @MainActor
+    func testTaskSheetAtStandardAndAccessibilitySizes() async throws {
+        let task = PhoneTaskReceipt(key: "travel-plan", title: "Train tickets and a weekend itinerary",
+                                    status: "Partly complete", detail: "Found two routes. The return fare still needs checking.",
+                                    shareable: true, openOnComputer: true)
+        let snapshot = PhoneTaskStatus(task: .review, heading: "Result needs review", detail: task.detail,
+                                       receipts: [task], checkins: [PhoneCheckin(message: "Reminder: Check the return fare", due: nil)],
+                                       standingInstruction: "Keep answers brief.")
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previous = scene.windows.first(where: \.isKeyWindow)
+        let window = UIWindow(windowScene: scene)
+        defer {
+            window.isHidden = true
+            previous?.makeKey()
+        }
+        for (name, size, online) in [
+            ("standard-online", DynamicTypeSize.large, true),
+            ("large-offline", DynamicTypeSize.accessibility3, false),
+        ] {
+            let view = PhoneTasksSheet(snapshot: snapshot, checked: Date(timeIntervalSince1970: 1_800_000_000),
+                                       online: online, refreshFailed: false, openChat: { _ in })
+                .environment(\.dynamicTypeSize, size)
+            window.rootViewController = UIHostingController(rootView: view)
+            window.makeKeyAndVisible()
+            try await Task.sleep(for: .milliseconds(250))
+            let renderer = UIGraphicsImageRenderer(bounds: window.bounds)
+            let screenshot = renderer.image { _ in window.drawHierarchy(in: window.bounds, afterScreenUpdates: true) }
+            let attachment = XCTAttachment(image: screenshot)
+            attachment.name = "Tasks-\(name)"
+            attachment.lifetime = .keepAlways
+            add(attachment)
+        }
     }
 }
