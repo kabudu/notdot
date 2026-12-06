@@ -36,6 +36,7 @@ cp "$root/target/mobile/$target/$profile/libnotdot_mobile_core.a" "$here/build/l
 if [ -n "$features" ]; then
   # sherpa-onnx ships iOS as SherpaOnnxC.framework's binary (ONNX Runtime
   # linked in); its install name is @rpath/SherpaOnnxC.framework/SherpaOnnxC.
+  # App Store validation requires the plist to match the upstream code signature.
   fw="$here/build/lib/$sdk/SherpaOnnxC.framework"
   mkdir -p "$fw"
   cp "$root/target/mobile/$target/$profile/libsherpa-onnx-c-api.dylib" "$fw/SherpaOnnxC"
@@ -44,7 +45,7 @@ if [ -n "$features" ]; then
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>CFBundleExecutable</key><string>SherpaOnnxC</string>
-<key>CFBundleIdentifier</key><string>dev.notdot.mobile.prototype.sherpaonnx</string>
+<key>CFBundleIdentifier</key><string>com.k2-fsa.sherpa-onnx</string>
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleShortVersionString</key><string>2.0.0</string>
 <key>CFBundleVersion</key><string>1</string>
