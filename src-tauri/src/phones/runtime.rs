@@ -854,12 +854,14 @@ impl Backend for AppBackend {
                 state: state?,
                 profile: ProfileId::parse(&profile).map_err(|_| OpError::Forbidden)?,
                 request_id: uuid::Uuid::new_v4().to_string(),
+                device: None,
             };
             voice.transcribe(&audio).await.map_err(unavailable)
         })
     }
     fn voice_turn(
         &self,
+        device: notdot_link::DeviceId,
         profile: String,
         audio: VoiceAudio,
         transcript: Option<Result<String, OpError>>,
@@ -874,8 +876,21 @@ impl Backend for AppBackend {
                 state,
                 profile,
                 request_id: uuid::Uuid::new_v4().to_string(),
+                device: Some(device.0),
             };
-            super::voice::run_prepared(&voice, audio, transcript, reply, cancelled).await
+            let result =
+                super::voice::run_prepared(&voice, audio, transcript, reply, cancelled).await;
+            if !matches!(result, Ok(Some(_))) {
+                let context = voice.state.context();
+                if context.id == voice.profile {
+                    context
+                        .session_consent
+                        .lock()
+                        .expect("session consent")
+                        .cancel_phone(device.0);
+                }
+            }
+            result
         })
     }
     fn reset_memory(&self, profile: String) -> BoxFuture<Result<u64, OpError>> {

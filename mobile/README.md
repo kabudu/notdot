@@ -44,7 +44,10 @@ A task check-in shows that it is waiting for a status update if notdot can
 no longer see the running task.
 
 The owner’s paired phone can open an eligible task in Codex on the computer.
-Review and approve sensitive actions there. Use **Share report** on a
+In **Confirm before sending** mode, the phone reads back the task and the
+target chat. Answer on the same phone with “Yes, please send that message”
+or say “No” to cancel. If needed, tap **Tap to talk** to answer. Review any
+tool approval requested by the task in Codex on the computer. Use **Share report** on a
 finished task to share its title, status and summary through the phone’s
 share sheet. A reported outcome reflects what Codex said about the work.
 

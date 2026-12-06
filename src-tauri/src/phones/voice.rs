@@ -213,6 +213,7 @@ pub struct AppVoice {
     pub state: std::sync::Arc<crate::AppState>,
     pub profile: notdot_core::profiles::ProfileId,
     pub request_id: String,
+    pub device: Option<[u8; 32]>,
 }
 fn opening_trial() -> Option<bool> {
     #[cfg(debug_assertions)]
@@ -299,12 +300,62 @@ impl DesktopVoice for AppVoice {
             Some(self.request_id.clone()),
             None,
             opening_trial(),
+            self.device,
         )
         .await
     }
     async fn progress(&self, turn: &str) -> Option<(String, bool, bool)> {
-        let s = self.state.snapshot.lock().await;
-        reply_progress(&s.speech, s.active_turn.as_deref(), turn)
+        let (mut text, done, failed) = {
+            let s = self.state.snapshot.lock().await;
+            reply_progress(&s.speech, s.active_turn.as_deref(), turn)?
+        };
+        if done
+            && !failed
+            && let Some(device) = self.device
+        {
+            let context = self.state.context();
+            if context.id != self.profile {
+                return None;
+            }
+            let decision = {
+                context
+                    .session_consent
+                    .lock()
+                    .expect("session consent")
+                    .phone_offer(device, turn)
+            };
+            use notdot_core::session_control::Decision;
+            let readback = match decision {
+                Ok(None) => None,
+                Ok(Some(Decision::Ask(question))) => Some(format!(
+                    "{question} When I finish, tap to talk to answer on this phone."
+                )),
+                Ok(Some(Decision::Execute(plan))) => {
+                    let feedback = match self
+                        .state
+                        .speakers
+                        .device_lock(&self.profile, &self.request_id)
+                    {
+                        Ok(identity) => {
+                            crate::execute_session(&self.state, plan, context, identity).await
+                        }
+                        Err(error) => Err(error),
+                    };
+                    Some(feedback.unwrap_or_else(|error| {
+                        format!("The chat action could not be confirmed: {error}")
+                    }))
+                }
+                Err(error) => Some(error),
+            };
+            if let Some(readback) = readback {
+                if !text.ends_with(['.', '!', '?']) && !text.is_empty() {
+                    text.push('.');
+                }
+                text.push(' ');
+                text.push_str(&readback);
+            }
+        }
+        Some((text, done, failed))
     }
     async fn synthesize(&self, text: String) -> Result<(String, Vec<u8>), String> {
         crate::synthesize(&self.state, &text, None)
@@ -336,6 +387,56 @@ mod tests {
     use super::*;
     use notdot_link::protocol::{RequestId, ServerFrame};
     use std::sync::Mutex;
+
+    #[tokio::test]
+    async fn the_phone_stream_includes_the_hosts_exact_readback_after_model_text() {
+        use notdot_core::{
+            session_control::{Action, Mode, Plan},
+            spoken_reply::SpokenReply,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::state(dir.path());
+        let context = state.context();
+        let device = [42; 32];
+        let voice = AppVoice {
+            state: state.clone(),
+            profile: context.id.clone(),
+            request_id: "sample".into(),
+            device: Some(device),
+        };
+        {
+            let mut consent = context.session_consent.lock().unwrap();
+            consent.begin_phone(Mode::Confirm, "Tell Beta to write three tips", device);
+            consent.bind("source");
+            consent
+                .stage(
+                    "source",
+                    Plan {
+                        action: Action::Send,
+                        thread_id: "test-chat".into(),
+                        title: "Beta".into(),
+                        unambiguous: true,
+                        message: "write three tips".into(),
+                    },
+                )
+                .unwrap();
+        }
+        state.snapshot.lock().await.speech =
+            SpokenReply::immediate("source".into(), "Ready.".into());
+        let (text, done, failed) = voice.progress("source").await.unwrap();
+        assert!(done && !failed);
+        assert!(text.starts_with("Ready."));
+        assert!(text.contains("Send this to Beta: write three tips."));
+        assert!(text.contains("tap to talk to answer on this phone"));
+        assert!(
+            context
+                .session_consent
+                .lock()
+                .unwrap()
+                .desktop_pending()
+                .is_none()
+        );
+    }
 
     #[test]
     fn accepted_turn_waits_for_its_first_event() {

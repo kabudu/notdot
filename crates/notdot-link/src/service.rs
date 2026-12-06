@@ -123,6 +123,7 @@ pub trait Backend: Send + Sync + 'static {
     /// `cancelled` was set before it finished. The default refuses.
     fn voice_turn(
         &self,
+        _device: DeviceId,
         _profile: String,
         _audio: VoiceAudio,
         _transcript: Option<Result<String, OpError>>,
@@ -310,6 +311,7 @@ impl Backend for Arc<SyntheticBackend> {
 
     fn voice_turn(
         &self,
+        _device: DeviceId,
         _profile: String,
         audio: VoiceAudio,
         transcript: Option<Result<String, OpError>>,
@@ -1078,6 +1080,7 @@ impl Service {
                 };
                 backend
                     .voice_turn(
+                        phone,
                         profile,
                         audio,
                         transcript,
