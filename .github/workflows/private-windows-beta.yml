@@ -47,7 +47,8 @@ jobs:
       - name: Rebuild generic native decoder with the selected generator
         run: cargo clean -p whisper-rs-sys
       - name: Test Windows phone integration
-        run: cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked phones:: -- --test-threads=1
+        run: |
+          cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked phones:: -- --test-threads=1
       - name: Install verified prebuilt release tools
         run: python scripts/install_release_tools.py
       - name: Verify packaging commands select the pinned tools
@@ -56,11 +57,15 @@ jobs:
         shell: pwsh
         run: |
           $config = Join-Path $env:RUNNER_TEMP 'notdot-beta.json'
-          '{"version":"0.9.0-beta.1","bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' | Set-Content -Path $config -Encoding utf8
+          '{"productName":"notdot Phone Beta","identifier":"com.kabudu.notdot.phonebeta","version":"0.9.0-beta.1","bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' | Set-Content -Path $config -Encoding utf8
           cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --features phones --config $config
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe' -File)
           if ($installers.Count -ne 1 -or $installers[0].Length -eq 0) { throw 'Expected one nonempty installer' }
+          $installed = Join-Path $env:RUNNER_TEMP 'notdot-phone-beta-install'
+          $install = Start-Process -FilePath $installers[0].FullName -ArgumentList "/S /D=$installed" -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw "Installer exited with $($install.ExitCode)" }
+          if (-not (Test-Path (Join-Path $installed 'notdot.exe') -PathType Leaf)) { throw 'Expected installed desktop executable' }
           @'
           -----BEGIN PUBLIC KEY-----
           MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3sQGikHkLQoRvtPB0kq5
