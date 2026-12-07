@@ -831,8 +831,13 @@ mod confirmations {
         }
     }
 }
+/// Whether a native runtime is present at this path or on the current PATH.
+pub fn runtime_available(binary: &Path) -> bool {
+    resolve_program(binary).is_some()
+}
+
 fn missing_runtime() -> String {
-    "Codex runtime was not found. Install a native Codex executable or set NOTDOT_CODEX_BIN to its full path, then reconnect.".into()
+    "Codex was not found. Open notdot Setup to connect or install Codex.".into()
 }
 fn resolve_program(binary: &Path) -> Option<PathBuf> {
     let existing = |path: PathBuf| {

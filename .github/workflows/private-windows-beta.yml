@@ -7,7 +7,7 @@ permissions:
 jobs:
   windows-beta:
     runs-on: windows-2022
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -49,6 +49,23 @@ jobs:
       - name: Test Windows phone integration
         run: |
           cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked phones:: -- --test-threads=1
+      - name: Test Windows onboarding and native runtime discovery
+        shell: pwsh
+        run: |
+          cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked runtime_tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked onboarding::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:CODEX_HOME = Join-Path $env:RUNNER_TEMP 'notdot-codex-onboarding'
+          $env:CODEX_NON_INTERACTIVE = '1'
+          Remove-Item Env:NOTDOT_CODEX_BIN,Env:CODEX_INSTALL_DIR -ErrorAction SilentlyContinue
+          $installer = Join-Path $env:RUNNER_TEMP 'openai-codex-install.ps1'
+          Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/openai/codex/b91f2515f5719446dad5402036ac59f43a4c407a/scripts/install/install.ps1' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne '9c7ec5ecb7c90718808d3ab1fc8b285f51f8c28f90c1505aadf333f96645c706') { throw 'Unexpected OpenAI installer checksum' }
+          & $installer -Release '0.174.0'
+          if (-not $?) { throw 'OpenAI installer failed' }
+          cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked windows_installed_codex_can_connect_signed_out -- --ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Install verified prebuilt release tools
         run: python scripts/install_release_tools.py
       - name: Verify packaging commands select the pinned tools
@@ -57,7 +74,7 @@ jobs:
         shell: pwsh
         run: |
           $config = Join-Path $env:RUNNER_TEMP 'notdot-beta.json'
-          '{"productName":"notdot Phone Beta","identifier":"com.kabudu.notdot.phonebeta","version":"0.9.0-beta.1","bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' | Set-Content -Path $config -Encoding utf8
+          '{"productName":"notdot Phone Beta","identifier":"com.kabudu.notdot.phonebeta","version":"0.9.0-beta.2","bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' | Set-Content -Path $config -Encoding utf8
           cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --features phones --config $config
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe' -File)
