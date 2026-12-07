@@ -837,7 +837,7 @@ pub fn runtime_available(binary: &Path) -> bool {
 }
 
 fn missing_runtime() -> String {
-    "Codex was not found. Open notdot Setup to connect or install Codex.".into()
+    "Codex runtime was not found. Open notdot Setup to connect or install Codex.".into()
 }
 fn resolve_program(binary: &Path) -> Option<PathBuf> {
     let existing = |path: PathBuf| {
