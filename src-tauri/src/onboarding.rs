@@ -226,7 +226,8 @@ pub async fn setup_codex(
     }
     if action == "install" {
         if cfg!(windows) {
-            launch_browser("https://github.com/openai/codex#windows").await?;
+            launch_browser("https://github.com/openai/codex#installing-and-running-codex-cli")
+                .await?;
         } else {
             open_browser("https://learn.chatgpt.com/docs/quickstart").await?;
         }

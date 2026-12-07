@@ -4,6 +4,9 @@ on:
     branches: [codex/private-windows-beta]
 permissions:
   contents: read
+concurrency:
+  group: private-windows-phone-beta
+  cancel-in-progress: true
 jobs:
   windows-beta:
     runs-on: windows-2022
