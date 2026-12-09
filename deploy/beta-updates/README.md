@@ -1,6 +1,8 @@
 # Private Windows phone beta updates
 
-Use a dedicated HTTPS hostname and a directory private to the origin server.
+For Cloudflare hosting, use the [private R2 and Worker guide](cloudflare/README.md).
+
+For a self-hosted origin, use a dedicated HTTPS hostname and a directory private to the origin server.
 Keep the installer and the update manifest behind the same authentication
 rule. Testers do not need GitHub credentials.
 

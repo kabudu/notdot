@@ -1,0 +1,10 @@
+{
+  "name": "notdot-beta-updates",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-09",
+  "workers_dev": true,
+  "preview_urls": false,
+  "r2_buckets": [
+    { "binding": "BETA_RELEASES", "bucket_name": "notdot-private-beta-updates" }
+  ]
+}
