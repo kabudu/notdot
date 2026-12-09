@@ -672,7 +672,7 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
                 // The identity is created (once) by this user action.
                 if (store.identity() == null) link = PhoneLink.restore(store.identityCreatingIfNeeded(), null)
                 val code = link.pair(invitation.trim(), "Android phone")
-                message = "Waiting for approval on your Mac. Compare this code: $code."
+                message = "Compare $code on both devices, then approve on your computer."
                 when (val result = link.awaitApproval()) {
                     is PairResult.Approved -> {
                         store.savePairedRecord(link.pairedRecord())
