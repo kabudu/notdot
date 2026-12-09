@@ -3,7 +3,7 @@
 use super::{call, document, element, input, js_error, notes_panel, on};
 use serde_json::{Value, json};
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{HtmlDialogElement, HtmlSelectElement};
 
 fn status(text: &str) {
@@ -118,6 +118,12 @@ fn render(v: &Value) -> Result<(), String> {
             let _ = element(id).set_attribute("disabled", "");
         }
     }
+    let shortcut = element("settings-pair-phone");
+    if available {
+        let _ = shortcut.remove_attribute("hidden");
+    } else {
+        let _ = shortcut.set_attribute("hidden", "");
+    }
     if !available {
         status(
             v["reason"]
@@ -127,6 +133,10 @@ fn render(v: &Value) -> Result<(), String> {
         return Ok(());
     }
     input("phones-enable").set_checked(v["settings"]["enabled"].as_bool().unwrap_or(false));
+    if v["running"] != true || v["settings"]["enabled"] != true {
+        let _ = element("phones-offer").set_attribute("disabled", "");
+        clear_qr();
+    }
     let relay = v["relay_url"].as_str();
     let address = element("phones-relay-address");
     address.set_text_content(relay);
@@ -274,7 +284,11 @@ fn render(v: &Value) -> Result<(), String> {
 fn clear_qr() {
     let _ = element("phones-qr").set_attribute("hidden", "");
     let _ = element("phones-qr-image").remove_attribute("src");
-    element("phones-code").set_text_content(None);
+    input("phones-code").set_value("");
+    element("phones-copy-status").set_text_content(None);
+    let _ = element("phones-qr").remove_attribute("data-offer");
+    let _ = element("phones-manual").remove_attribute("open");
+    element("phones-offer").set_text_content(Some("Show pairing QR code"));
 }
 fn pairing_status(text: &str) {
     element("phones-pairing-status").set_text_content(Some(text));
@@ -284,7 +298,7 @@ fn watch_pairing(generation: u64, invitation: String, offer: String, expires: f6
         spawn_local(async move {
             let current = || {
                 generation == notes_panel::generation()
-                    && element("phones-code").text_content().as_deref() == Some(&invitation)
+                    && input("phones-code").value() == invitation
             };
             if !current() || js_sys::Date::now() >= expires {
                 return;
@@ -320,6 +334,8 @@ pub fn reset() {
     input("phones-relay-code").set_value("");
     element("phones-relay-message").set_text_content(None);
     clear_qr();
+    let _ = element("settings-pair-phone").set_attribute("hidden", "");
+    let _ = element("phones-offer").set_attribute("disabled", "");
     pairing_status("");
     for id in ["phones-pending", "phones-devices"] {
         element(id).set_text_content(None);
@@ -343,6 +359,38 @@ pub fn on_open() {
     spawn_local(refresh());
 }
 pub fn install() {
+    on(element("settings-pair-phone").as_ref(), "click", |_| {
+        super::settings_navigation::open_phones();
+    });
+    on(element("phones-copy").as_ref(), "click", |_| {
+        let field = input("phones-code");
+        let code = field.value();
+        if code.is_empty() {
+            return;
+        }
+        let write = web_sys::window()
+            .map(|window| window.navigator().clipboard())
+            .filter(|clipboard| !wasm_bindgen::JsValue::from(clipboard.clone()).is_undefined())
+            .map(|clipboard| clipboard.write_text(&code));
+        spawn_local(async move {
+            let copied = match write {
+                Some(promise) => JsFuture::from(promise).await.is_ok(),
+                None => false,
+            };
+            if field.value() != code {
+                return;
+            }
+            if !copied {
+                let _ = field.focus();
+                field.select();
+            }
+            element("phones-copy-status").set_text_content(Some(if copied {
+                "Pairing code copied."
+            } else {
+                "Code selected. Press Ctrl+C or Command+C to copy it."
+            }));
+        });
+    });
     for (id, remove) in [("phones-relay-save", false), ("phones-relay-remove", true)] {
         on(element(id).as_ref(), "click", move |_| {
             let field = input("phones-relay-code");
@@ -417,10 +465,15 @@ pub fn install() {
             return;
         }
         let _ = element("phones-offer").set_attribute("aria-busy", "true");
+        let previous = element("phones-qr").get_attribute("data-offer");
         clear_qr();
         pairing_status("Creating a pairing QR code…");
         spawn_local(async move {
-            let result = call("phones_create_offer", json!({"profile":profile})).await;
+            let result = call(
+                "phones_create_offer",
+                json!({"profile":profile, "previous":previous}),
+            )
+            .await;
             let _ = element("phones-offer").remove_attribute("aria-busy");
             if g != notes_panel::generation() {
                 return;
@@ -439,16 +492,16 @@ pub fn install() {
                             .set_attribute("src", image)
                             .is_ok()
                     {
-                        element("phones-code").set_text_content(Some(code));
+                        input("phones-code").set_value(code);
+                        let _ = element("phones-qr").set_attribute("data-offer", offer);
                         let _ = element("phones-qr").remove_attribute("hidden");
-                        pairing_status("Scan this QR code within two minutes.");
+                        element("phones-offer").set_text_content(Some("Show a new QR code"));
+                        pairing_status("This code expires after two minutes.");
                         watch_pairing(g, code.to_owned(), offer.to_owned(), expires);
                         let expiry_code = code.to_owned();
                         let delay = (expires - js_sys::Date::now()).clamp(0.0, 120_000.0) as i32;
                         let expiry = wasm_bindgen::closure::Closure::once_into_js(move || {
-                            if element("phones-code").text_content().as_deref()
-                                == Some(&expiry_code)
-                            {
+                            if input("phones-code").value() == expiry_code {
                                 clear_qr();
                                 pairing_status("This QR code expired. Show a new one to pair.");
                             }

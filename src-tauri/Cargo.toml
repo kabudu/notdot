@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "multipart"] }
+reqwest-updater = { package = "reqwest", version = "0.13", default-features = false }
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 base64 = "0.22"
 qrcode = { version = "0.14", default-features = false, features = ["svg"], optional = true }

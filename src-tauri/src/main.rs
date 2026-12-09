@@ -2508,6 +2508,8 @@ fn main() {
             preview_voice,
             report_visual,
             updates::check_updates,
+            updates::beta::beta_update_available,
+            updates::beta::save_beta_update_code,
             updates::defer_update,
             updates::announce_update,
             updates::answer_update,

@@ -429,7 +429,12 @@ impl Phones {
         }
         json!({"available":true,"running":inner.desktop.is_some(),"relay_url":inner.relay.as_ref().map(|access| &access.url),"test_relay":inner.relay.is_none() && phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
     }
-    pub async fn create_offer(&self, state: &AppState, profile: &str) -> Result<Value, String> {
+    pub async fn create_offer(
+        &self,
+        state: &AppState,
+        profile: &str,
+        previous: Option<&str>,
+    ) -> Result<Value, String> {
         let id = ProfileId::parse(profile)?;
         let roster = state.speakers.roster()?;
         let person = roster
@@ -445,6 +450,9 @@ impl Phones {
             && desktop.addr().relay_urls().next().is_none()
         {
             return Err("The test relay is still connecting. Try again when it is ready.".into());
+        }
+        if let Some(previous) = previous {
+            desktop.retire_open_offer(bytes::<16>(previous)?);
         }
         let qr = desktop
             .create_offer(
@@ -466,7 +474,8 @@ impl Phones {
         let svg = qrcode::QrCode::with_error_correction_level(code.as_bytes(), qrcode::EcLevel::M)
             .map_err(|_| "Could not fit this pairing invitation into a QR code")?
             .render::<qrcode::render::svg::Color>()
-            .min_dimensions(320, 320)
+            .quiet_zone(true)
+            .min_dimensions(360, 360)
             .build();
         let image = format!("data:image/svg+xml;base64,{}", STANDARD.encode(svg));
         Ok(

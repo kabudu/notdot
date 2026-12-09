@@ -1,0 +1,13 @@
+{$NOTDOT_BETA_HOST} {
+	handle /windows/beta/* {
+		basic_auth {
+			import /etc/caddy/notdot-beta-testers
+		}
+		header Cache-Control "private, no-store"
+		root * /srv/notdot-beta
+		file_server
+	}
+	handle {
+		respond 404
+	}
+}

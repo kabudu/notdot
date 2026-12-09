@@ -393,6 +393,14 @@ impl Desktop {
         self.state.notify();
     }
 
+    pub fn retire_open_offer(&self, offer: [u8; 16]) {
+        self.state
+            .desk
+            .lock()
+            .expect("desk lock")
+            .retire_open_offer(offer);
+    }
+
     /// Owner action: show a QR for one phone. Network hints are added from
     /// the endpoint's current addresses.
     pub fn create_offer(

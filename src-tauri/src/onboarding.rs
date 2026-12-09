@@ -255,7 +255,7 @@ pub async fn setup_codex(
                     }
                     state.setup.needs_attention.store(false, Ordering::Relaxed);
                     return Ok(
-                        json!({"stage":"ready","message":"Codex is connected. Its desktop window can stay closed.","trial_passed":state.setup.trial.load(Ordering::Relaxed) && state.setup.spoken.load(Ordering::Relaxed)}),
+                        json!({"stage":"ready","message":"Codex is connected. Choose your voice settings, then try a conversation.","trial_passed":state.setup.trial.load(Ordering::Relaxed) && state.setup.spoken.load(Ordering::Relaxed)}),
                     );
                 }
                 Ok(Ok(_)) => {}
@@ -309,7 +309,7 @@ pub async fn setup_codex(
             let _ = window.set_focus();
         }
         return Ok(
-            json!({"stage":"ready","message":"Codex is connected. Its desktop window can stay closed.","trial_passed":state.setup.trial.load(Ordering::Relaxed) && state.setup.spoken.load(Ordering::Relaxed)}),
+            json!({"stage":"ready","message":"Codex is connected. Choose your voice settings, then try a conversation.","trial_passed":state.setup.trial.load(Ordering::Relaxed) && state.setup.spoken.load(Ordering::Relaxed)}),
         );
     }
     if state.setup.cancellation.load(Ordering::Relaxed) != generation {

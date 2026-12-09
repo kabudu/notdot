@@ -1,3 +1,5 @@
+pub mod beta;
+
 use super::AppState;
 use notdot_core::update_consent::{Answer, parse};
 use serde::{Deserialize, Serialize};
@@ -139,16 +141,20 @@ async fn check(app: &tauri::AppHandle, updates: &Updates) -> Result<Status, Stri
         return Err(error);
     }
     let result: Result<(), String> = async {
-        let update = app
-            .updater_builder()
-            .timeout(Duration::from_secs(30))
+        let builder = app.updater_builder().timeout(Duration::from_secs(30));
+        let builder = if beta::is_beta(app) {
+            beta::configure(builder).await?
+        } else {
+            builder
+        };
+        let update = builder
             .build()
             .map_err(|e| e.to_string())?
             .check()
             .await
             .map_err(|_| "Couldn’t check for updates. Check your connection and try again. Updates may not be published yet.".to_string())?;
         if let Some(update) = &update {
-            validate_source(update)?;
+            validate_source(app, update)?;
         }
         let mut i = updates.lock_state();
         i.consent = None;
@@ -176,7 +182,10 @@ async fn check(app: &tauri::AppHandle, updates: &Updates) -> Result<Status, Stri
     }
     result.map(|()| updates.status())
 }
-fn validate_source(update: &Update) -> Result<(), String> {
+fn validate_source(app: &tauri::AppHandle, update: &Update) -> Result<(), String> {
+    if beta::is_beta(app) {
+        return beta::check_package(&update.download_url, &update.version);
+    }
     validate_package_url(
         &update.download_url,
         &update.version,
@@ -338,7 +347,7 @@ async fn install(
         }
         i.update.clone().ok_or("Check for an update first")?
     };
-    validate_source(&update)?;
+    validate_source(app, &update)?;
     {
         let mut i = updates.lock_state();
         i.status.phase = "downloading".into();
@@ -384,6 +393,9 @@ async fn install(
     result
 }
 pub fn spawn(app: tauri::AppHandle, state: Arc<AppState>, updates: Arc<Updates>) {
+    if beta::is_beta(&app) && !beta::supported() {
+        return;
+    }
     tauri::async_runtime::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);

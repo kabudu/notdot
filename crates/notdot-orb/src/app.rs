@@ -1513,6 +1513,17 @@ fn open_panel(view: &Shared) {
     settings_navigation::on_open(!view.borrow().snapshot.settings.onboarding_complete);
     speakers::on_open();
     phones_panel::on_open();
+    let _ = element("beta-update-access").set_attribute("hidden", "");
+    input("beta-update-code").set_value("");
+    element("beta-update-message").set_text_content(None);
+    spawn_local(async {
+        if let Ok(available) = call("beta_update_available", json!({})).await
+            && available.as_bool() == Some(true)
+            && dialog("panel").open()
+        {
+            let _ = element("beta-update-access").remove_attribute("hidden");
+        }
+    });
     let _ = dialog("panel").show_modal();
     if view.borrow().snapshot.key_authorized {
         let target = view.clone();
@@ -2428,6 +2439,25 @@ pub fn start() -> Result<(), JsValue> {
                         element("error").set_text_content(None);
                     }
                 }
+            }
+        });
+    });
+    on(element("beta-update-save").as_ref(), "click", |_| {
+        let field = input("beta-update-code");
+        let code = field.value();
+        field.set_value("");
+        let button = element("beta-update-save");
+        let _ = button.set_attribute("disabled", "");
+        spawn_local(async move {
+            let result = call("save_beta_update_code", json!({"code":code})).await;
+            let _ = button.remove_attribute("disabled");
+            if dialog("panel").open() {
+                element("beta-update-message").set_text_content(Some(
+                    result.as_ref().err().map_or(
+                        "Beta access saved. You can now check for updates.",
+                        String::as_str,
+                    ),
+                ));
             }
         });
     });

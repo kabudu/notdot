@@ -27,11 +27,11 @@
    <div class="setup-actions">
     <button type="button" id="setup-install" hidden>Get Codex</button>
     <button type="button" id="setup-signin" hidden>Sign in with ChatGPT</button>
-    <button type="button" id="setup-check">Check again</button>
+    <button type="button" id="setup-check" hidden>Check again</button>
     <button type="button" id="setup-cancel" hidden>Cancel sign-in</button>
+    <button type="button" id="setup-finish" hidden>I heard it. Finish setup</button>
     <button type="button" id="setup-voice" hidden>Choose name, voice and privacy</button>
     <button type="button" id="setup-try" hidden>Try a conversation</button>
-    <button type="button" id="setup-finish" hidden>I heard it. Finish setup</button>
     <button type="button" id="setup-later">Continue later</button>
    </div>
    <p class="hint">Speech services may charge for use. Remembering details and speaking unprompted are separate choices, both off by default. Setup progress is saved on this computer.</p>
@@ -66,6 +66,7 @@
      <button id="settings-category-memory" type="button" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1">Memory</button>
      <button id="settings-category-app" type="button" role="tab" aria-selected="false" aria-controls="settings-content" tabindex="-1">App</button>
     </nav>
+    <button id="settings-pair-phone" type="button" hidden>Pair a phone</button>
     <p id="settings-guidance" class="hint" hidden>Start with your companion’s name and voice. Other options can wait.</p>
     <p id="settings-search-status" class="hint" role="status"></p>
     <div id="settings-content" role="tabpanel" aria-labelledby="settings-category-personalise" tabindex="0">
@@ -646,6 +647,54 @@
       </p>
      </div>
     </details>
+    <details class="settings-section" id="phones-section" data-settings-category="app" hidden>
+     <summary><span><strong>Phones</strong><small>Connect a phone and manage its access</small></span></summary>
+     <div class="settings-body">
+      <p class="hint">Mobile prototype. Connections stay on your network until a private relay is configured. Your voice-service keys stay on this computer.</p>
+      <label class="switch-row"><span class="switch-copy">Allow paired phones to connect</span><input type="checkbox" role="switch" id="phones-enable"><span aria-hidden="true" class="switch-track"></span></label>
+      <p id="phones-message" role="status" aria-live="polite"></p>
+      <div class="phone-pairing">
+       <label for="phones-profile">Whose phone is this?</label>
+       <select id="phones-profile"></select>
+       <button type="button" id="phones-offer" disabled>Show pairing QR code</button>
+       <p id="phones-pairing-status" class="hint" role="status"></p>
+       <div id="phones-qr" hidden>
+        <p>On your phone, open notdot, choose <strong>Link this phone</strong>, then <strong>Scan QR code</strong>.</p>
+        <img id="phones-qr-image" alt="Pairing QR code for the selected person">
+        <p class="hint">Compare the numbers shown on both devices before approving.</p>
+        <details id="phones-manual"><summary>Pair without a camera</summary>
+         <p class="hint">Send the code privately to your phone. In notdot on your phone, choose <strong>Pair without a camera</strong> and paste it.</p>
+         <label for="phones-code">Pairing code</label>
+         <input id="phones-code" type="text" readonly autocomplete="off" spellcheck="false">
+         <button type="button" id="phones-copy">Copy pairing code</button>
+         <p class="hint" id="phones-copy-status" role="status"></p>
+        </details>
+       </div>
+      </div>
+      <div id="phones-pending" role="region" aria-label="Pairing requests"></div>
+      <div class="phone-link-actions"><button type="button" id="phones-refresh">Refresh phones</button><button type="button" id="phones-retry">Reconnect phones</button></div>
+      <div id="phones-devices" role="region" aria-label="Paired phones"></div>
+      <details class="phone-verification" id="phones-relay-settings">
+       <summary>Connect away from home with your own relay</summary>
+       <p class="hint">Set up a server with the <a href="https://github.com/kabudu/notdot/blob/master/deploy/relay/SELF-HOST.md" target="_blank" rel="noreferrer">relay setup guide</a>, then paste its setup code here. Scan a fresh pairing QR code while your phone and computer are on the same Wi-Fi.</p>
+       <label for="phones-relay-code">Relay setup code</label><input id="phones-relay-code" type="password" autocomplete="off" spellcheck="false">
+       <p class="hint" id="phones-relay-address" hidden></p>
+       <div class="phone-link-actions"><button type="button" id="phones-relay-save">Save relay</button><button type="button" id="phones-relay-remove" disabled>Remove relay</button></div>
+       <p class="hint" id="phones-relay-message" role="status"></p>
+      </details>
+      <details class="phone-verification"><summary>App verification settings</summary>
+       <p class="hint">For prototype testing: list the exact app IDs and signing fingerprints you trust. An empty list refuses sensitive actions. Never copy a policy from someone you do not trust.</p>
+       <label for="phones-android-package">Android app ID</label><input id="phones-android-package" placeholder="dev.notdot.mobile.prototype" autocomplete="off">
+       <label for="phones-android-signer">Android signing fingerprint (SHA-256)</label><input id="phones-android-signer" autocomplete="off" spellcheck="false">
+       <label for="phones-apple-team">Apple team ID</label><input id="phones-apple-team" autocomplete="off">
+       <label for="phones-apple-bundle">iPhone app ID</label><input id="phones-apple-bundle" autocomplete="off">
+       <label for="phones-apple-category">App Attest validation category</label><input id="phones-apple-category" type="number" min="0" max="1000">
+       <label class="switch-row"><span class="switch-copy">Allow iPhone development builds</span><input type="checkbox" role="switch" id="phones-apple-development"><span aria-hidden="true" class="switch-track"></span></label>
+       <button type="button" id="phones-save-policy">Save trusted apps</button>
+       <p id="phones-list-status" role="status"></p><button type="button" id="phones-revocations">Refresh Android certificate checks</button>
+      </details>
+     </div>
+    </details>
     <details class="settings-section" id="startup-section" data-settings-category="app" hidden>
      <summary>
       <span>
@@ -705,6 +754,12 @@
        <span aria-hidden="true" class="switch-track">
        </span>
       </label>
+      <div id="beta-update-access" hidden>
+       <label for="beta-update-code">Beta access code</label>
+       <input id="beta-update-code" type="password" maxlength="160" autocomplete="off" spellcheck="false">
+       <button id="beta-update-save" type="button">Save beta access</button>
+       <p class="hint" id="beta-update-message" role="status"></p>
+      </div>
       <p class="hint" id="update-status" role="status">
       </p>
       <div class="tool-actions">
@@ -721,47 +776,6 @@
         About notdot
        </button>
       </div>
-     </div>
-    </details>
-    <details class="settings-section" id="phones-section" data-settings-category="app" hidden>
-     <summary><span><strong>Phones</strong><small>Connect a phone and manage its access</small></span></summary>
-     <div class="settings-body">
-      <p class="hint">Mobile prototype. Connections stay on your network until a private relay is configured. Your voice-service keys stay on this computer.</p>
-      <label class="switch-row"><span class="switch-copy">Allow paired phones to connect</span><input type="checkbox" role="switch" id="phones-enable"><span aria-hidden="true" class="switch-track"></span></label>
-      <p id="phones-message" role="status" aria-live="polite"></p>
-      <div class="phone-pairing">
-       <label for="phones-profile">Whose phone is this?</label>
-       <select id="phones-profile"></select>
-       <button type="button" id="phones-offer">Show pairing QR code</button>
-       <p id="phones-pairing-status" class="hint" role="status"></p>
-       <div id="phones-qr" hidden>
-        <img id="phones-qr-image" alt="Pairing QR code for the selected person">
-        <p class="hint">Open Linked computer in notdot on your phone and choose Scan QR code. Compare the codes before approving.</p>
-        <details><summary>Pair without a camera</summary><code id="phones-code"></code></details>
-       </div>
-      </div>
-      <div id="phones-pending" role="region" aria-label="Pairing requests"></div>
-      <div class="phone-link-actions"><button type="button" id="phones-refresh">Refresh phones</button><button type="button" id="phones-retry">Reconnect phones</button></div>
-      <div id="phones-devices" role="region" aria-label="Paired phones"></div>
-      <details class="phone-verification" id="phones-relay-settings">
-       <summary>Connect away from home with your own relay</summary>
-       <p class="hint">Set up a server with the <a href="https://github.com/kabudu/notdot/blob/master/deploy/relay/SELF-HOST.md" target="_blank" rel="noreferrer">relay setup guide</a>, then paste its setup code here. Scan a fresh pairing QR code while your phone and computer are on the same Wi-Fi.</p>
-       <label for="phones-relay-code">Relay setup code</label><input id="phones-relay-code" type="password" autocomplete="off" spellcheck="false">
-       <p class="hint" id="phones-relay-address" hidden></p>
-       <div class="phone-link-actions"><button type="button" id="phones-relay-save">Save relay</button><button type="button" id="phones-relay-remove" disabled>Remove relay</button></div>
-       <p class="hint" id="phones-relay-message" role="status"></p>
-      </details>
-      <details class="phone-verification"><summary>App verification settings</summary>
-       <p class="hint">For prototype testing: list the exact app IDs and signing fingerprints you trust. An empty list refuses sensitive actions. Never copy a policy from someone you do not trust.</p>
-       <label for="phones-android-package">Android app ID</label><input id="phones-android-package" placeholder="dev.notdot.mobile.prototype" autocomplete="off">
-       <label for="phones-android-signer">Android signing fingerprint (SHA-256)</label><input id="phones-android-signer" autocomplete="off" spellcheck="false">
-       <label for="phones-apple-team">Apple team ID</label><input id="phones-apple-team" autocomplete="off">
-       <label for="phones-apple-bundle">iPhone app ID</label><input id="phones-apple-bundle" autocomplete="off">
-       <label for="phones-apple-category">App Attest validation category</label><input id="phones-apple-category" type="number" min="0" max="1000">
-       <label class="switch-row"><span class="switch-copy">Allow iPhone development builds</span><input type="checkbox" role="switch" id="phones-apple-development"><span aria-hidden="true" class="switch-track"></span></label>
-       <button type="button" id="phones-save-policy">Save trusted apps</button>
-       <p id="phones-list-status" role="status"></p><button type="button" id="phones-revocations">Refresh Android certificate checks</button>
-      </details>
      </div>
     </details>
     <details class="settings-section" id="connection-section" data-settings-category="app" hidden>

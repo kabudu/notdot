@@ -46,6 +46,12 @@
       return {stage:setupStage,install_label:'Open Windows install guide',trial_passed:setupPassed,message:{install:installGuideOpened?'Follow the Windows guide, then choose Check again.':'notdot needs the Codex CLI on Windows, even if ChatGPT is already installed.',signin:'Sign in with ChatGPT.',waiting:'Finish signing in in your browser.',ready:'Codex is connected.'}[setupStage]};
     }
 
+    if(cmd==='phones_status')return {available:true,running:true,settings:{enabled:true},profiles:[{id:'owner',name:'Me'}],pending:[],devices:[]};
+    if(cmd==='phones_create_offer'){
+      const serial=count('pairing-offer')+1;
+      record('pairing-offer',{previous:args.previous});
+      return {image:'data:image/svg+xml;base64,'+btoa('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 360"><rect width="360" height="360" fill="white"/></svg>'),code:'synthetic-invitation-'+serial,offer:'test-offer-'+serial,expires_ms:Date.now()+(serial===1 ? 120000 : 900)};
+    }
     if(cmd==='snapshot')return copy(state);
     if(cmd==='speaker_summary')return copy(people);
     if(cmd==='capture_status')return copy(state.wake);
@@ -80,8 +86,25 @@
         el('setup-cancel').click();await until(()=>!el('setup-signin').hidden);
         ok('cancelled sign-in remains recoverable',!settings.onboarding_complete);
         el('setup-signin').click();await until(()=>!el('setup-voice').hidden,12000);
+        ok('connected setup hides recheck and offers voice setup',el('setup-check').hidden&&!el('setup-voice').hidden);
         el('setup-voice').click();await until(()=>el('panel').open);
         ok('voice settings preserve incomplete setup',!settings.onboarding_complete);
+        await until(()=>!el('settings-pair-phone').hidden);
+        el('settings-pair-phone').click();
+        ok('Pair a phone opens the Phones section',el('phones-section').open);
+        el('phones-offer').click();
+        await until(()=>!el('phones-qr').hidden);
+        ok('pairing presents a square scan target, expiry and copy fallback',
+          el('phones-qr-image').src.startsWith('data:image/svg+xml;base64,')&&
+          el('phones-pairing-status').textContent.includes('expires')&&
+          el('phones-code').value==='synthetic-invitation-1'&&el('phones-code').readOnly&&
+          el('phones-copy').textContent.includes('Copy'));
+        el('phones-offer').click();
+        await until(()=>el('phones-code').value==='synthetic-invitation-2');
+        ok('refresh replaces the displayed invitation',log.at(-1).previous==='test-offer-1');
+        await until(()=>el('phones-qr').hidden);
+        ok('expired invitation is no longer visible or copyable',
+          !el('phones-code').value&&el('phones-pairing-status').textContent.includes('expired'));
         const modalEscape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(modalEscape);
         ok('existing dialogs retain Escape-to-close behaviour',!modalEscape.defaultPrevented);
         el('save-settings').click();await until(()=>el('setup-panel').open);

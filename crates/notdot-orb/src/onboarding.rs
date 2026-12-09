@@ -4,19 +4,21 @@ thread_local! {static TESTING: RefCell<bool> = const {RefCell::new(false)}; stat
 fn show_status(value: &Value) {
     let stage = value["stage"].as_str().unwrap_or("error");
     let focused = document().active_element();
+    let trial_passed = value["trial_passed"] == true;
     element("setup-status").set_text_content(value["message"].as_str());
     element("setup-install")
         .set_text_content(Some(value["install_label"].as_str().unwrap_or("Get Codex")));
     for (id, visible) in [
         ("setup-install", stage == "install"),
         ("setup-signin", stage == "signin"),
+        (
+            "setup-check",
+            matches!(stage, "install" | "waiting" | "error"),
+        ),
         ("setup-cancel", stage == "waiting"),
         ("setup-voice", stage == "ready"),
-        ("setup-try", stage == "ready"),
-        (
-            "setup-finish",
-            stage == "ready" && value["trial_passed"] == true,
-        ),
+        ("setup-try", stage == "ready" && !trial_passed),
+        ("setup-finish", stage == "ready" && trial_passed),
     ] {
         if visible {
             let _ = element(id).remove_attribute("hidden");
@@ -30,17 +32,15 @@ fn show_status(value: &Value) {
             "install" => "setup-install",
             "signin" => "setup-signin",
             "waiting" => "setup-cancel",
-            _ => "setup-voice",
+            "ready" if trial_passed => "setup-finish",
+            "ready" => "setup-voice",
+            _ => "setup-check",
         };
         let _ = element(id).unchecked_into::<web_sys::HtmlElement>().focus();
     }
 }
 fn show_error(message: &str) {
-    WAITING.with(|s| *s.borrow_mut() = false);
-    element("setup-status").set_text_content(Some(message));
-    let _ = element("setup-voice").remove_attribute("hidden");
-    let _ = element("setup-try").set_attribute("hidden", "");
-    let _ = element("setup-finish").set_attribute("hidden", "");
+    show_status(&json!({"stage":"error","message":message}));
 }
 async fn command(action: &str) -> Result<Value, String> {
     serde_wasm_bindgen::from_value(call("setup_codex", json!({"action":action})).await?)

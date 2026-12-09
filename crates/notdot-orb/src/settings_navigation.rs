@@ -192,6 +192,18 @@ fn choose(state: &Shared, index: usize, focus: bool) {
     }
     element("settings-content").set_scroll_top(0);
 }
+pub(crate) fn open_phones() {
+    NAVIGATION.with(|slot| {
+        if let Some(state) = slot.borrow().as_ref() {
+            choose(state, 4, false);
+            let section = element("phones-section");
+            let _ = section.set_attribute("open", "");
+            if let Ok(Some(summary)) = section.query_selector("summary") {
+                let _ = summary.unchecked_into::<web_sys::HtmlElement>().focus();
+            }
+        }
+    });
+}
 pub(crate) fn install() -> Result<(), JsValue> {
     if NAVIGATION.with(|slot| slot.borrow().is_some()) {
         return Ok(());

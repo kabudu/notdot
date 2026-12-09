@@ -198,16 +198,20 @@ pub async fn phones_create_offer(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<crate::AppState>>,
     profile: String,
+    previous: Option<String>,
 ) -> Result<Value, String> {
     if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
         return Err("Open Settings on this computer to manage phones".into());
     }
     owner_here(&state)?;
     #[cfg(feature = "phones")]
-    return state.phones.create_offer(&state, &profile).await;
+    return state
+        .phones
+        .create_offer(&state, &profile, previous.as_deref())
+        .await;
     #[cfg(not(feature = "phones"))]
     {
-        let _ = profile;
+        let _ = (profile, previous);
         Err(UNAVAILABLE.into())
     }
 }

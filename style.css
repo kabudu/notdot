@@ -327,7 +327,10 @@ dialog { overflow-wrap: anywhere; }
 .phone-pairing>button{justify-self:start}
 .phone-pairing p{margin:0}
 #phones-pairing-status:empty{display:none}
-#phones-qr img{display:block;width:min(100%,320px);height:auto;margin:0 auto 12px;border-radius:8px;image-rendering:pixelated}
+#settings-pair-phone{align-self:flex-start;min-height:42px;margin:0 0 12px}
+#phones-qr img{display:block;width:min(100%,360px);height:auto;margin:12px auto;background:#fff;image-rendering:pixelated}
+#phones-qr details input{width:100%;margin:6px 0 8px}
+#phones-qr details p{margin:6px 0}
 #phones-qr details{margin-top:10px}
 #phones-code{display:block;overflow-wrap:anywhere;user-select:text}
 .phone-link-actions{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}

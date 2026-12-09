@@ -461,6 +461,17 @@ impl PairingDesk {
         self.offers.retain(|_, offer| now_ms < offer.expires_ms);
     }
 
+    /// Retire an unscanned invitation. A request already awaiting comparison keeps its state.
+    pub(crate) fn retire_open_offer(&mut self, id: OfferId) {
+        if self
+            .offers
+            .get(&id)
+            .is_some_and(|offer| offer.state == OfferState::Open)
+        {
+            self.offers.remove(&id);
+        }
+    }
+
     /// Create a QR code for one phone. Owner action on the desktop.
     pub fn create_offer(
         &mut self,
@@ -665,6 +676,25 @@ mod tests {
             + &base64::engine::general_purpose::URL_SAFE_NO_PAD
                 .encode(serde_json::to_vec(&extra).unwrap());
         assert!(QrPayload::decode(&tampered).is_err());
+    }
+
+    #[test]
+    fn refreshing_retires_only_open_offers() {
+        let (mut desk, old) = desk_with_offer(0);
+        desk.retire_open_offer(old.offer_id());
+        let (request, _) = phone_request(&old, PHONE, "phone");
+        assert!(desk.submit(PHONE, &request, 1).is_err());
+
+        let fresh = desk
+            .create_offer(owner(), DeviceProfile::Owner, 2, OFFER_TTL_MS)
+            .unwrap();
+        let (request, sas) = phone_request(&fresh, PHONE, "phone");
+        let pending = desk.submit(PHONE, &request, 3).unwrap();
+        desk.retire_open_offer(pending.offer);
+        assert_eq!(pending.sas, sas);
+        let mut registry = DeviceRegistry::default();
+        desk.approve(&pending.offer, &mut registry, 4).unwrap();
+        assert!(registry.authorize(PHONE, |_| Some(1)).is_ok());
     }
 
     #[test]

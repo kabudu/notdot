@@ -1,7 +1,7 @@
 name: Private Windows phone beta
 on:
   push:
-    branches: [codex/private-windows-beta]
+    branches: [codex/pairing-beta]
 permissions:
   contents: read
 concurrency:
@@ -52,6 +52,13 @@ jobs:
       - name: Test Windows phone integration
         run: |
           cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked phones:: -- --test-threads=1
+      - name: Test private updater and pairing refresh
+        shell: pwsh
+        run: |
+          cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked updates::beta::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p notdot-link --features test-relay --locked refreshing_retires_only_open_offers
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test Windows onboarding and native runtime discovery
         shell: pwsh
         run: |
@@ -74,10 +81,24 @@ jobs:
       - name: Verify packaging commands select the pinned tools
         run: python scripts/install_release_tools.py --verify-path
       - name: Build Windows beta installer
+        env:
+          NOTDOT_BETA_UPDATE_ORIGIN: ${{ vars.NOTDOT_BETA_UPDATE_ORIGIN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         shell: pwsh
         run: |
           $config = Join-Path $env:RUNNER_TEMP 'notdot-beta.json'
-          '{"productName":"notdot Phone Beta","identifier":"com.kabudu.notdot.phonebeta","version":"0.9.0-beta.2","bundle":{"createUpdaterArtifacts":false},"plugins":{"updater":{"endpoints":[]}}}' | Set-Content -Path $config -Encoding utf8
+          $version = '0.9.0-beta.3'
+          if (-not $env:TAURI_SIGNING_PRIVATE_KEY) { throw 'Missing updater signing key' }
+          $origin = $null
+          if ($env:NOTDOT_BETA_UPDATE_ORIGIN) {
+            $origin = [uri]$env:NOTDOT_BETA_UPDATE_ORIGIN
+            if (-not $origin.IsAbsoluteUri -or $origin.Scheme -ne 'https' -or $origin.Port -ne 443 -or $origin.AbsolutePath -ne '/' -or $origin.UserInfo -or $origin.Query -or $origin.Fragment) { throw 'Invalid private beta origin' }
+          }
+          @{
+            productName = 'notdot Phone Beta'; identifier = 'com.kabudu.notdot.phonebeta'; version = $version
+            bundle = @{ createUpdaterArtifacts = $true }; plugins = @{ updater = @{ endpoints = @() } }
+          } | ConvertTo-Json -Depth 5 | Set-Content -Path $config -Encoding utf8
           cargo tauri build --target x86_64-pc-windows-msvc --bundles nsis --features phones --config $config
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $installers = @(Get-ChildItem 'target/x86_64-pc-windows-msvc/release/bundle/nsis' -Filter '*-setup.exe' -File)
@@ -99,7 +120,28 @@ jobs:
           IE2qIJuUt644oldZiBQtV96tjUWUCEMRU/Pegr58VRbFAgMBAAE=
           -----END PUBLIC KEY-----
           '@ | Set-Content -Encoding ascii beta-public-key.pem
-          node scripts/seal-private-beta.cjs $installers[0].FullName beta-public-key.pem windows-beta.enc
+          $staging = Join-Path $env:RUNNER_TEMP 'beta-channel'
+          $release = Join-Path $staging "windows/beta/releases/$version"
+          New-Item -ItemType Directory -Force -Path $release | Out-Null
+          $file = "notdot_${version}_windows-x86_64-setup.exe"
+          $signature = (Get-Content -Raw ($installers[0].FullName + '.sig')).Trim()
+          if (-not $signature) { throw 'Missing signed update artifact' }
+          $decoded = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($signature))
+          $comment = $decoded -split "`n" | Where-Object { $_.StartsWith('trusted comment: ') }
+          if (-not $comment -or ($comment.Trim() -split "`t") -cnotcontains "version:$version") { throw 'Updater signature does not bind the beta version' }
+          Copy-Item $installers[0].FullName (Join-Path $release $file)
+          Set-Content -Path (Join-Path $release "$file.sig") -Value $signature
+          if ($null -ne $origin) {
+            @{
+              version = $version
+              platforms = @{ 'windows-x86_64' = @{
+                url = [uri]::new($origin, "/windows/beta/releases/$version/$file").AbsoluteUri
+                signature = $signature
+              } }
+            } | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $staging 'windows/beta/latest.json') -Encoding utf8NoBOM
+          }
+          Compress-Archive -Path (Join-Path $staging 'windows') -DestinationPath windows-beta.zip
+          node scripts/seal-private-beta.cjs windows-beta.zip beta-public-key.pem windows-beta.enc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Retain encrypted installer
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
