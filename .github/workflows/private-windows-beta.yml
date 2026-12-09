@@ -15,6 +15,52 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify Windows private network rule
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $application = Join-Path $env:RUNNER_TEMP 'notdot-phone-firewall-fixture.exe'
+          Copy-Item (Join-Path $env:SystemRoot 'System32\notepad.exe') $application
+          $source = Resolve-Path src-tauri/src/phones/private_network.ps1
+          $encodedPath = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($application))
+          $script = '$application = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String("{0}"))' -f $encodedPath
+          $encodedScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script + "`n" + (Get-Content -Raw $source)))
+          try {
+            foreach ($attempt in 1..2) {
+              powershell.exe -NoProfile -NonInteractive -EncodedCommand $encodedScript
+              if ($LASTEXITCODE -ne 0) { throw "Firewall helper failed on attempt $attempt" }
+            }
+            $rules = @(Get-NetFirewallRule -Name 'notdot-phones-*' -PolicyStore ActiveStore |
+              Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $application })
+            if ($rules.Count -ne 1) { throw 'Expected one active app-specific firewall rule' }
+            $rule = $rules[0]
+            $ports = $rule | Get-NetFirewallPortFilter
+            $addresses = $rule | Get-NetFirewallAddressFilter
+            $interfaces = $rule | Get-NetFirewallInterfaceTypeFilter
+            $scope = [ordered]@{
+              enabled = "$($rule.Enabled)"
+              direction = "$($rule.Direction)"
+              profile = "$($rule.Profile)"
+              action = "$($rule.Action)"
+              edgeTraversal = "$($rule.EdgeTraversalPolicy)"
+              protocol = "$($ports.Protocol)"
+              remoteAddresses = ($addresses.RemoteAddress -join ',')
+              interfaceTypes = (($interfaces.InterfaceType -split '[,\s]+' |
+                Where-Object { $_ } | Sort-Object) -join ',')
+            }
+            $scope | ConvertTo-Json -Compress | Write-Host
+            if ($scope.enabled -ne 'True' -or $scope.direction -ne 'Inbound' -or
+              $scope.profile -ne 'Private' -or $scope.action -ne 'Allow' -or
+              $scope.edgeTraversal -ne 'Block' -or $scope.protocol -notin @('UDP','17') -or
+              $scope.remoteAddresses -ne 'LocalSubnet' -or $scope.interfaceTypes -ne 'Wired,Wireless') {
+              throw 'Firewall rule differs from the intended private LAN scope'
+            }
+          } finally {
+            Get-NetFirewallRule -Name 'notdot-phones-*' -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
+              Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $application } |
+              Remove-NetFirewallRule
+            Remove-Item $application -ErrorAction SilentlyContinue
+          }
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
         with:
           python-version: '3.12'
@@ -49,41 +95,6 @@ jobs:
         run: python scripts/build_windows_wake_helper.py
       - name: Rebuild generic native decoder with the selected generator
         run: cargo clean -p whisper-rs-sys
-      - name: Verify Windows private network rule
-        shell: powershell
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $application = Join-Path $env:RUNNER_TEMP 'notdot-phone-firewall-fixture.exe'
-          Copy-Item (Join-Path $env:SystemRoot 'System32\notepad.exe') $application
-          $source = Resolve-Path src-tauri/src/phones/private_network.ps1
-          $encodedPath = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($application))
-          $script = '$application = [Text.Encoding]::Unicode.GetString([Convert]::FromBase64String("{0}"))' -f $encodedPath
-          $encodedScript = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script + "`n" + (Get-Content -Raw $source)))
-          try {
-            foreach ($attempt in 1..2) {
-              powershell.exe -NoProfile -NonInteractive -EncodedCommand $encodedScript
-              if ($LASTEXITCODE -ne 0) { throw "Firewall helper failed on attempt $attempt" }
-            }
-            $rules = @(Get-NetFirewallRule -Name 'notdot-phones-*' -PolicyStore ActiveStore |
-              Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $application })
-            if ($rules.Count -ne 1) { throw 'Expected one active app-specific firewall rule' }
-            $rule = $rules[0]
-            $ports = $rule | Get-NetFirewallPortFilter
-            $addresses = $rule | Get-NetFirewallAddressFilter
-            $interfaces = $rule | Get-NetFirewallInterfaceTypeFilter
-            if ("$($rule.Enabled)" -ne 'True' -or "$($rule.Direction)" -ne 'Inbound' -or
-              "$($rule.Profile)" -ne 'Private' -or "$($rule.Action)" -ne 'Allow' -or
-              "$($rule.EdgeTraversalPolicy)" -ne 'Block' -or "$($ports.Protocol)" -ne 'UDP' -or
-              ($addresses.RemoteAddress -join ',') -ne 'LocalSubnet' -or
-              (($interfaces.InterfaceType | Sort-Object) -join ',') -ne 'Wired,Wireless') {
-              throw 'Firewall rule differs from the intended private LAN scope'
-            }
-          } finally {
-            Get-NetFirewallRule -Name 'notdot-phones-*' -PolicyStore PersistentStore -ErrorAction SilentlyContinue |
-              Where-Object { ($_ | Get-NetFirewallApplicationFilter).Program -eq $application } |
-              Remove-NetFirewallRule
-            Remove-Item $application -ErrorAction SilentlyContinue
-          }
       - name: Test Windows phone integration
         run: |
           cargo test -p notdot --features phones --release --target x86_64-pc-windows-msvc --locked phones:: -- --test-threads=1

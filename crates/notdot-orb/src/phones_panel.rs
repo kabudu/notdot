@@ -167,6 +167,8 @@ fn render(v: &Value) -> Result<(), String> {
             } else {
                 "Ready on Wi-Fi. Connecting to the test relay…"
             }
+        } else if v["windows_private_network"] == true {
+            "Phone connections are on. Use the same private network to pair."
         } else {
             "Ready for phones on the same network."
         }
