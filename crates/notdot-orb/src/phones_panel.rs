@@ -281,14 +281,16 @@ fn render(v: &Value) -> Result<(), String> {
     }
     Ok(())
 }
+fn qr_dialog() -> HtmlDialogElement {
+    element("phones-qr").unchecked_into()
+}
 fn clear_qr() {
-    let _ = element("phones-qr").set_attribute("hidden", "");
+    qr_dialog().close();
     let _ = element("phones-qr-image").remove_attribute("src");
     input("phones-code").set_value("");
     element("phones-copy-status").set_text_content(None);
     let _ = element("phones-qr").remove_attribute("data-offer");
     let _ = element("phones-manual").remove_attribute("open");
-    element("phones-offer").set_text_content(Some("Show pairing QR code"));
 }
 fn pairing_status(text: &str) {
     element("phones-pairing-status").set_text_content(Some(text));
@@ -455,71 +457,81 @@ pub fn install() {
             invoke("phones_refresh_revocations", json!({}), g).await;
         });
     });
-    on(element("phones-offer").as_ref(), "click", |_| {
-        let profile = element("phones-profile")
-            .dyn_into::<HtmlSelectElement>()
-            .unwrap()
-            .value();
-        let g = notes_panel::generation();
-        if element("phones-offer").has_attribute("aria-busy") {
-            return;
-        }
-        let _ = element("phones-offer").set_attribute("aria-busy", "true");
-        let previous = element("phones-qr").get_attribute("data-offer");
-        clear_qr();
-        pairing_status("Creating a pairing QR code…");
-        spawn_local(async move {
-            let result = call(
-                "phones_create_offer",
-                json!({"profile":profile, "previous":previous}),
-            )
-            .await;
-            let _ = element("phones-offer").remove_attribute("aria-busy");
-            if g != notes_panel::generation() {
+    on(element("phones-close-qr").as_ref(), "click", |_| {
+        qr_dialog().close();
+    });
+    for id in ["phones-offer", "phones-new-qr"] {
+        on(element(id).as_ref(), "click", |_| {
+            let profile = element("phones-profile")
+                .dyn_into::<HtmlSelectElement>()
+                .unwrap()
+                .value();
+            let g = notes_panel::generation();
+            if element("phones-offer").has_attribute("aria-busy") {
                 return;
             }
-            match result
-                .and_then(|v| serde_wasm_bindgen::from_value::<Value>(v).map_err(|e| e.to_string()))
-            {
-                Ok(v) => {
-                    if let (Some(image), Some(code), Some(offer), Some(expires)) = (
-                        v["image"].as_str(),
-                        v["code"].as_str(),
-                        v["offer"].as_str(),
-                        v["expires_ms"].as_f64(),
-                    ) && image.starts_with("data:image/svg+xml;base64,")
-                        && element("phones-qr-image")
-                            .set_attribute("src", image)
-                            .is_ok()
-                    {
-                        input("phones-code").set_value(code);
-                        let _ = element("phones-qr").set_attribute("data-offer", offer);
-                        let _ = element("phones-qr").remove_attribute("hidden");
-                        element("phones-offer").set_text_content(Some("Show a new QR code"));
-                        pairing_status("This code expires after two minutes.");
-                        watch_pairing(g, code.to_owned(), offer.to_owned(), expires);
-                        let expiry_code = code.to_owned();
-                        let delay = (expires - js_sys::Date::now()).clamp(0.0, 120_000.0) as i32;
-                        let expiry = wasm_bindgen::closure::Closure::once_into_js(move || {
-                            if input("phones-code").value() == expiry_code {
-                                clear_qr();
-                                pairing_status("This QR code expired. Show a new one to pair.");
-                            }
-                        });
-                        if let Some(window) = web_sys::window() {
-                            let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
-                                expiry.unchecked_ref(),
-                                delay,
-                            );
-                        }
-                    } else {
-                        pairing_status("Could not display the QR code. Try again.");
-                    }
+            let _ = element("phones-offer").set_attribute("aria-busy", "true");
+            let previous = element("phones-qr").get_attribute("data-offer");
+            clear_qr();
+            pairing_status("Creating a pairing QR code…");
+            spawn_local(async move {
+                let result = call(
+                    "phones_create_offer",
+                    json!({"profile":profile, "previous":previous}),
+                )
+                .await;
+                let _ = element("phones-offer").remove_attribute("aria-busy");
+                if g != notes_panel::generation() {
+                    return;
                 }
-                Err(e) => pairing_status(&e),
-            }
+                match result.and_then(|v| {
+                    serde_wasm_bindgen::from_value::<Value>(v).map_err(|e| e.to_string())
+                }) {
+                    Ok(v) => {
+                        if let (Some(image), Some(code), Some(offer), Some(expires)) = (
+                            v["image"].as_str(),
+                            v["code"].as_str(),
+                            v["offer"].as_str(),
+                            v["expires_ms"].as_f64(),
+                        ) && image.starts_with("data:image/svg+xml;base64,")
+                            && element("phones-qr-image")
+                                .set_attribute("src", image)
+                                .is_ok()
+                        {
+                            input("phones-code").set_value(code);
+                            let _ = element("phones-qr").set_attribute("data-offer", offer);
+                            if qr_dialog().show_modal().is_err() {
+                                clear_qr();
+                                pairing_status("Could not open the QR code. Try again.");
+                                return;
+                            }
+                            pairing_status("");
+                            watch_pairing(g, code.to_owned(), offer.to_owned(), expires);
+                            let expiry_code = code.to_owned();
+                            let delay =
+                                (expires - js_sys::Date::now()).clamp(0.0, 120_000.0) as i32;
+                            let expiry = wasm_bindgen::closure::Closure::once_into_js(move || {
+                                if input("phones-code").value() == expiry_code {
+                                    clear_qr();
+                                    pairing_status("This QR code expired. Show a new one to pair.");
+                                }
+                            });
+                            if let Some(window) = web_sys::window() {
+                                let _ = window
+                                    .set_timeout_with_callback_and_timeout_and_arguments_0(
+                                        expiry.unchecked_ref(),
+                                        delay,
+                                    );
+                            }
+                        } else {
+                            pairing_status("Could not display the QR code. Try again.");
+                        }
+                    }
+                    Err(e) => pairing_status(&e),
+                }
+            });
         });
-    });
+    }
     on(element("phones-save-policy").as_ref(), "click", |_| {
         let package = input("phones-android-package").value();
         let signer = input("phones-android-signer").value();

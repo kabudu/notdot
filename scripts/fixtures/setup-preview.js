@@ -93,16 +93,16 @@
         el('settings-pair-phone').click();
         ok('Pair a phone opens the Phones section',el('phones-section').open);
         el('phones-offer').click();
-        await until(()=>!el('phones-qr').hidden);
+        await until(()=>el('phones-qr').open);
         ok('pairing presents a square scan target, expiry and copy fallback',
           el('phones-qr-image').src.startsWith('data:image/svg+xml;base64,')&&
-          el('phones-pairing-status').textContent.includes('expires')&&
+          el('phones-qr').textContent.includes('expires')&&
           el('phones-code').value==='synthetic-invitation-1'&&el('phones-code').readOnly&&
           el('phones-copy').textContent.includes('Copy'));
-        el('phones-offer').click();
+        el('phones-new-qr').click();
         await until(()=>el('phones-code').value==='synthetic-invitation-2');
         ok('refresh replaces the displayed invitation',log.at(-1).previous==='test-offer-1');
-        await until(()=>el('phones-qr').hidden);
+        await until(()=>!el('phones-qr').open);
         ok('expired invitation is no longer visible or copyable',
           !el('phones-code').value&&el('phones-pairing-status').textContent.includes('expired'));
         const modalEscape=new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true});window.dispatchEvent(modalEscape);

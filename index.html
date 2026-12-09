@@ -658,18 +658,6 @@
        <select id="phones-profile"></select>
        <button type="button" id="phones-offer" disabled>Show pairing QR code</button>
        <p id="phones-pairing-status" class="hint" role="status"></p>
-       <div id="phones-qr" hidden>
-        <p>On your phone, open notdot, choose <strong>Link this phone</strong>, then <strong>Scan QR code</strong>.</p>
-        <img id="phones-qr-image" alt="Pairing QR code for the selected person">
-        <p class="hint">Compare the numbers shown on both devices before approving.</p>
-        <details id="phones-manual"><summary>Pair without a camera</summary>
-         <p class="hint">Send the code privately to your phone. In notdot on your phone, choose <strong>Pair without a camera</strong> and paste it.</p>
-         <label for="phones-code">Pairing code</label>
-         <input id="phones-code" type="text" readonly autocomplete="off" spellcheck="false">
-         <button type="button" id="phones-copy">Copy pairing code</button>
-         <p class="hint" id="phones-copy-status" role="status"></p>
-        </details>
-       </div>
       </div>
       <div id="phones-pending" role="region" aria-label="Pairing requests"></div>
       <div class="phone-link-actions"><button type="button" id="phones-refresh">Refresh phones</button><button type="button" id="phones-retry">Reconnect phones</button></div>
@@ -870,6 +858,23 @@
    <button id="close-about" type="button">
     Close
    </button>
+  </dialog>
+  <dialog id="phones-qr" aria-labelledby="phones-qr-title" aria-describedby="phones-qr-instructions">
+   <h2 id="phones-qr-title" tabindex="-1" autofocus>Pair your phone</h2>
+   <p id="phones-qr-instructions">In notdot on your phone, choose <strong>Link this phone</strong>, then <strong>Scan QR code</strong>.</p>
+   <img id="phones-qr-image" alt="Pairing QR code for the selected person">
+   <p class="hint">This code expires in two minutes. Compare the numbers on both devices before approving.</p>
+   <details id="phones-manual"><summary>Pair without a camera</summary>
+    <p class="hint">Send the code privately to your phone. In notdot on your phone, choose <strong>Pair without a camera</strong> and paste it.</p>
+    <label for="phones-code">Pairing code</label>
+    <input id="phones-code" type="text" readonly autocomplete="off" spellcheck="false">
+    <button type="button" id="phones-copy">Copy pairing code</button>
+    <p class="hint" id="phones-copy-status" role="status"></p>
+   </details>
+   <div class="actions">
+    <button type="button" id="phones-new-qr">Show a new QR code</button>
+    <button type="button" id="phones-close-qr">Close</button>
+   </div>
   </dialog>
  <dialog id="phones-confirm" aria-labelledby="phones-confirm-title" aria-describedby="phones-confirm-text">
  <h2 id="phones-confirm-title">Confirm phone access</h2><p id="phones-confirm-text"></p>
