@@ -2442,6 +2442,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             phones::phones_status,
             phones::phones_set_enabled,
+            phones::phones_allow_private_network,
             phones::phones_create_offer,
             phones::phones_decide,
             phones::phones_remove,

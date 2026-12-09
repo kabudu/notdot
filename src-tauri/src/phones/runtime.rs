@@ -405,6 +405,11 @@ impl Phones {
             desktop.set_attestation_policy(policy(&inner));
         }
     }
+    #[cfg(windows)]
+    pub(super) async fn running(&self) -> bool {
+        self.inner.lock().await.desktop.is_some()
+    }
+
     pub async fn status(&self, state: &AppState) -> Value {
         let inner = self.inner.lock().await;
         let profiles: Vec<_> = state
@@ -427,7 +432,7 @@ impl Phones {
                 .collect();
             devices = desktop.devices().iter().map(|d| json!({"id":hex(&d.device.0),"name":d.name,"profile":d.profile.id,"owner":d.device_profile == DeviceProfile::Owner,"step_up":desktop.step_up_state(d.device)})).collect();
         }
-        json!({"available":true,"running":inner.desktop.is_some(),"relay_url":inner.relay.as_ref().map(|access| &access.url),"test_relay":inner.relay.is_none() && phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
+        json!({"available":true,"windows_private_network":cfg!(windows),"running":inner.desktop.is_some(),"relay_url":inner.relay.as_ref().map(|access| &access.url),"test_relay":inner.relay.is_none() && phone_test_relay().is_some(),"relay_ready":inner.desktop.as_ref().is_some_and(|d| d.addr().relay_urls().next().is_some()),"settings":inner.settings,"error":inner.error,"profiles":profiles,"pending":pending,"devices":devices,"revocations":inner.list_state,"revocations_fresh":inner.list_state.fresh(status_list::now_ms())})
     }
     pub async fn create_offer(
         &self,

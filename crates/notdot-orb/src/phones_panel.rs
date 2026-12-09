@@ -124,6 +124,13 @@ fn render(v: &Value) -> Result<(), String> {
     } else {
         let _ = shortcut.set_attribute("hidden", "");
     }
+    let private_network = element("phones-private-network");
+    if available && v["windows_private_network"] == true && v["running"] == true {
+        let _ = private_network.remove_attribute("hidden");
+    } else {
+        let _ = private_network.set_attribute("hidden", "");
+        element("phones-private-result").set_text_content(None);
+    }
     if !available {
         status(
             v["reason"]
@@ -446,6 +453,26 @@ pub fn install() {
         let g = notes_panel::generation();
         spawn_local(async move {
             invoke("phones_set_enabled", json!({"enabled":true}), g).await;
+        });
+    });
+    on(element("phones-private-allow").as_ref(), "click", |_| {
+        let button = element("phones-private-allow");
+        if button.has_attribute("disabled") {
+            return;
+        }
+        let _ = button.set_attribute("disabled", "");
+        let message = element("phones-private-result");
+        message.set_text_content(Some("Approve the Windows prompt to continue."));
+        let generation = notes_panel::generation();
+        spawn_local(async move {
+            let result = call("phones_allow_private_network", json!({})).await;
+            let _ = button.remove_attribute("disabled");
+            if generation == notes_panel::generation() {
+                message.set_text_content(Some(match &result {
+                    Ok(_) => "Private-network permission granted. Show a pairing QR code to continue.",
+                    Err(error) => error,
+                }));
+            }
         });
     });
     on(element("phones-refresh").as_ref(), "click", |_| {

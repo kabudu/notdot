@@ -21,6 +21,8 @@ use serde_json::json;
 use std::sync::Arc;
 use tauri::State;
 
+#[cfg(all(windows, feature = "phones"))]
+mod firewall;
 #[cfg(feature = "phones")]
 mod runtime;
 #[cfg(feature = "phones")]
@@ -191,6 +193,26 @@ pub async fn phones_set_enabled(
         let _ = enabled;
         Err(UNAVAILABLE.into())
     }
+}
+
+#[tauri::command]
+pub async fn phones_allow_private_network(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<crate::AppState>>,
+) -> Result<(), String> {
+    if !window.is_visible().unwrap_or(false) || !window.is_focused().unwrap_or(false) {
+        return Err("Open Settings on this computer to manage phones".into());
+    }
+    owner_here(&state)?;
+    #[cfg(all(windows, feature = "phones"))]
+    {
+        if !state.phones.running().await {
+            return Err("Turn on phone connections first".into());
+        }
+        firewall::allow_private_network().await
+    }
+    #[cfg(not(all(windows, feature = "phones")))]
+    Err("This permission is available in the Windows phone build only".into())
 }
 
 #[tauri::command]

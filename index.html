@@ -653,6 +653,11 @@
       <p class="hint">Mobile prototype. Connections stay on your network until a private relay is configured. Your voice-service keys stay on this computer.</p>
       <label class="switch-row"><span class="switch-copy">Allow paired phones to connect</span><input type="checkbox" role="switch" id="phones-enable"><span aria-hidden="true" class="switch-track"></span></label>
       <p id="phones-message" role="status" aria-live="polite"></p>
+      <div class="phone-verification" id="phones-private-network" hidden>
+       <p class="hint">For phone pairing on Windows, allow notdot to accept connections from nearby devices on private networks.</p>
+       <button type="button" id="phones-private-allow">Allow on private networks</button>
+       <p id="phones-private-result" class="hint" role="status"></p>
+      </div>
       <div class="phone-pairing">
        <label for="phones-profile">Whose phone is this?</label>
        <select id="phones-profile"></select>
