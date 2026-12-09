@@ -1008,7 +1008,11 @@ mod tests {
             .unwrap();
     }
     async fn pair(state: &Arc<AppState>, profile: &str) -> (Phone, notdot_link::transport::Link) {
-        let offer = state.phones.create_offer(state, profile).await.unwrap();
+        let offer = state
+            .phones
+            .create_offer(state, profile, None)
+            .await
+            .unwrap();
         let qr = QrPayload::decode(offer["code"].as_str().unwrap()).unwrap();
         let phone = Phone::bind(
             None,
