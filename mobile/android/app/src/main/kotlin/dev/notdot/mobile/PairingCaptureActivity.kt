@@ -11,7 +11,9 @@ import com.journeyapps.barcodescanner.ViewfinderView
 class PairingCaptureActivity : CaptureActivity() {
     override fun initializeContent(): DecoratedBarcodeView {
         setContentView(R.layout.pairing_capture)
-        return findViewById(R.id.zxing_barcode_scanner)
+        return findViewById<DecoratedBarcodeView>(R.id.zxing_barcode_scanner).apply {
+            cameraSettings = cameraSettings.apply { isContinuousFocusEnabled = true }
+        }
     }
 }
 

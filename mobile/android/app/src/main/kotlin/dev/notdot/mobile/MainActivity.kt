@@ -76,6 +76,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import uniffi.notdot_mobile_core.MobileException
 import uniffi.notdot_mobile_core.PairResult
 import uniffi.notdot_mobile_core.LinkRoute
@@ -671,7 +672,11 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
             message = try {
                 // The identity is created (once) by this user action.
                 if (store.identity() == null) link = PhoneLink.restore(store.identityCreatingIfNeeded(), null)
-                val code = link.pair(invitation.trim(), "Android phone")
+                val code = withTimeoutOrNull(12_000) { link.pair(invitation.trim(), "Android phone") }
+                if (code == null) {
+                    message = "Couldn't reach your computer. Check both devices are on the same Wi-Fi and that your firewall allows notdot."
+                    return@launch
+                }
                 message = "Compare $code on both devices, then approve on your computer."
                 when (val result = link.awaitApproval()) {
                     is PairResult.Approved -> {
