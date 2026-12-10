@@ -1,0 +1,36 @@
+name: notdot-personal-relay
+services:
+  relay:
+    image: n0computer/iroh-relay:v1.4.1
+    command: ["--config-path", "/etc/iroh-relay/relay.toml"]
+    environment:
+      IROH_RELAY_ACCESS_TOKEN: ${NOTDOT_RELAY_TOKEN:?Run the relay setup script first}
+    volumes:
+      - ./self-hosted.toml:/etc/iroh-relay/relay.toml:ro
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 128
+    logging: &rotating-logs
+      driver: json-file
+      options: { max-size: "10m", max-file: "3" }
+    restart: unless-stopped
+  proxy:
+    image: caddy:2.11-alpine
+    depends_on: [relay]
+    environment:
+      NOTDOT_RELAY_DOMAIN: ${NOTDOT_RELAY_DOMAIN:?Run the relay setup script first}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./self-hosted.Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+      - caddy_config:/config
+    restart: unless-stopped
+volumes:
+  certificates: {}
+  caddy_config: {}

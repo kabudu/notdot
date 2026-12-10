@@ -6,7 +6,7 @@
   const copy = x => JSON.parse(JSON.stringify(x));
   const settings = {name:'Ava',model:'gpt-6.1-terra',effort:'medium',hue:192,voice_id:'synthetic',voice_provider:'elevenlabs',speech_language:'en',stt_provider:'voice',voice_name:'Synthetic',memory_enabled:false,session_control:'read_only',task_notifications:false,initiative:{behaviour:'reactive',quiet_start:1320,quiet_end:480,daily_limit:3,gap_minutes:60},onboarding_complete:true,thread_id:'synthetic-thread',startup:'manual',open_desktop:false,automatic_updates:false,followup_enabled:false,followup_seconds:3,wake_enabled:false,wake_name_only:false,microphone_muted:false};
   settings.onboarding_complete=false;
-  let setupStage='install',setupPolls=0,setupTrial=false,setupPassed=false;
+  let setupStage='install',installGuideOpened=false,setupPolls=0,setupTrial=false,setupPassed=false;
   const state = {settings,profile_id:'owner',phase:'idle',reply:'',speech:{turn:'',text:'',done:false,failed:false},request_id:null,settings_pending:null,error:null,key_configured:true,key_checking:false,key_authorized:true,stt_ready:true,window_visible:true,version:'test',desktop_launch_supported:false,updates:{phase:'idle',version:null,message:'',received:0,total:null,prompt:false},quota:{},wake:{phase:'paused'},learning:{},initiative:{}};
   if(new URLSearchParams(location.search).has('startup'))settings.hue=285;
   let startupFirst=true;
@@ -36,13 +36,14 @@
   const windowApi={startDragging:async()=>{},setSize:async()=>{},outerPosition:async()=>({x:0,y:0}),outerSize:async()=>({width:360,height:360}),setPosition:async()=>{}};
   window.__TAURI__={event:{emitTo:async()=>{},listen:async(name,cb)=>{if(name==='voice-capture')callbacks.push(cb);return()=>{};}},window:{getCurrentWindow:()=>windowApi,currentMonitor:async()=>null},dpi:{LogicalSize:class{},PhysicalSize:class{},PhysicalPosition:class{}},core:{invoke:async(cmd,args={})=>{
     if(cmd==='setup_codex'){
-      if(args.action==='install')setupStage='signin';
+      if(args.action==='install')installGuideOpened=true;
+      if(args.action==='check'&&setupStage==='install'&&installGuideOpened)setupStage='signin';
       if(args.action==='signin'){setupStage='waiting';setupPolls=0;}
       if(args.action==='cancel'){setupStage='signin';setupTrial=false;}
       if(['check','poll'].includes(args.action)&&setupStage==='waiting'&&++setupPolls>2)setupStage='ready';
       if(args.action==='trial'){setupTrial=true;setupPassed=false;return {stage:'trial',message:'Speak a test request.'};}
       if(args.action==='finish'){if(!setupPassed)throw Error('A spoken test is required');settings.onboarding_complete=true;return {stage:'complete'};}
-      return {stage:setupStage,trial_passed:setupPassed,message:{install:'Install Codex from the official source.',signin:'Sign in with ChatGPT.',waiting:'Finish signing in in your browser.',ready:'Codex is connected.'}[setupStage]};
+      return {stage:setupStage,install_label:'Open Windows install guide',trial_passed:setupPassed,message:{install:installGuideOpened?'Follow the Windows guide, then choose Check again.':'notdot needs the Codex CLI on Windows, even if ChatGPT is already installed.',signin:'Sign in with ChatGPT.',waiting:'Finish signing in in your browser.',ready:'Codex is connected.'}[setupStage]};
     }
 
     if(cmd==='snapshot')return copy(state);
@@ -68,7 +69,13 @@
         const el=id=>document.getElementById(id);
         await until(()=>el('setup-panel').open&&!el('setup-install').hidden);
         ok('fresh installation shows guided setup',!settings.onboarding_complete);
-        el('setup-install').click();await until(()=>!el('setup-signin').hidden);
+        ok('Windows setup names the installer and explains why it is needed',
+          el('setup-install').textContent==='Open Windows install guide'&&el('setup-status').textContent.includes('ChatGPT is already installed'));
+        el('setup-install').click();
+        await until(()=>el('setup-status').textContent.includes('Check again'));
+        ok('opening the guide leaves setup ready to check the installation',el('setup-signin').hidden);
+        el('setup-check').click();await until(()=>!el('setup-signin').hidden);
+        ok('recheck after installation offers browser sign-in',el('setup-install').hidden);
         el('setup-signin').click();await until(()=>!el('setup-cancel').hidden);
         el('setup-cancel').click();await until(()=>!el('setup-signin').hidden);
         ok('cancelled sign-in remains recoverable',!settings.onboarding_complete);

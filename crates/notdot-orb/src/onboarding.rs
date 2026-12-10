@@ -5,6 +5,8 @@ fn show_status(value: &Value) {
     let stage = value["stage"].as_str().unwrap_or("error");
     let focused = document().active_element();
     element("setup-status").set_text_content(value["message"].as_str());
+    element("setup-install")
+        .set_text_content(Some(value["install_label"].as_str().unwrap_or("Get Codex")));
     for (id, visible) in [
         ("setup-install", stage == "install"),
         ("setup-signin", stage == "signin"),

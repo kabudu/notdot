@@ -34,8 +34,19 @@ impl ChatPolicy {
         Ok(roster)
     }
     pub fn check(&self, chat: &str, op: crate::profiles::ChatOp) -> Result<(), String> {
+        self.check_with_roster(&self.roster()?, chat, op)
+    }
+    /// Check a command against a roster snapshot already loaded for this operation.
+    pub fn check_with_roster(
+        &self,
+        roster: &crate::profiles::Roster,
+        chat: &str,
+        op: crate::profiles::ChatOp,
+    ) -> Result<(), String> {
         use crate::profiles::ChatOp;
-        let roster = self.roster()?;
+        roster
+            .validate_lock(&self.turn)
+            .map_err(|error| error.to_string())?;
         if (self.companion_thread.as_deref() == Some(chat)
             || roster
                 .profiles()

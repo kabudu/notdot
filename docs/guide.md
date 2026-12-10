@@ -246,7 +246,7 @@ Linux x64 builds use the original GNU C++ string ABI to match the pinned static 
 
 Windows x64 builds use Rust's static C runtime and the same runtime for whisper.cpp, matching the bundled sherpa-onnx libraries. `.cargo/config.toml` sets this consistently. Tauri's separate partial-runtime shim is disabled because Rust already handles runtime linking. After changing these settings, clean native dependency build caches before rebuilding.
 
-On Windows, notdot also checks the official standalone Codex install at `%LOCALAPPDATA%\Programs\OpenAI\Codex\bin\codex.exe`. This works from a desktop launch even before newly installed terminal PATH settings take effect. The Windows Store app's protected bundled executable cannot be assumed to work as an external runtime; install the official standalone CLI and complete its own sign-in when needed.
+On Windows, open notdot Setup. It looks for the standalone Codex CLI in OpenAI’s usual install locations. If it needs installing or repairing, choose **Open Windows install guide**, follow OpenAI’s CLI instructions, then choose **Check again** in notdot. Choose **Sign in with ChatGPT** if prompted and return after signing in. You can keep using your ChatGPT desktop app alongside the CLI.
 
 The fallback keeps at most six seconds of mono audio, plus half a second of pre-roll. One job runs at a time; microphone handling continues while it runs. It uses two CPU threads and an abort deadline, and discards results after mute, pause or a settings change. It checks for the configured phrase at the start of locally recognised speech. It does not retain transcripts or audio. The local models add about 31 MiB to the bundle; English wake detection remains experimental and needs live acceptance across voices and environments.
 
