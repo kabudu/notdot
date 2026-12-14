@@ -1407,7 +1407,8 @@ async fn send_message(
             Some(bridge) => !bridge.profile_tools_current().unwrap_or(false),
         }
     };
-    if reconnect {
+    // Corrections use the already running writer, not the companion model.
+    if reconnect && notdot_core::session_control::correction(&text).is_none() {
         connect(state.inner().clone(), false).await?;
     }
     let _profile_turn = context.turn_lock.lock().await;
@@ -1442,11 +1443,22 @@ async fn send_message(
         .expect("settings consent")
         .begin(&text);
     let mode = state.snapshot.lock().await.settings.session_control;
-    context
-        .session_consent
+    let targets = context
+        .voice_targets
         .lock()
-        .expect("session consent")
-        .begin(mode, &text);
+        .await
+        .take()
+        .filter(|(token, _)| Some(token.as_str()) == capture_token.as_deref())
+        .map(|(_, targets)| targets);
+    {
+        let mut consent = context.session_consent.lock().expect("session consent");
+        if capture_token.is_some() {
+            consent.begin_voice(mode, &text, targets.unwrap_or_default());
+        } else {
+            // Keep the existing destination lookup for non-streaming input.
+            consent.begin(mode, &text);
+        }
+    }
     // Self-service removal is handled on this device, never by the model.
     let removal_reply = match capture_token.as_deref() {
         Some(token) if state.speakers.needs_identification() => state
@@ -1466,6 +1478,22 @@ async fn send_message(
         None => notes::voice_command(&state, &identity, &context, &text).await,
     };
     let local_reply = match notes_reply {
+        None if notdot_core::session_control::correction(&text).is_some() => {
+            if profile_access::member(&identity) {
+                Some("Only the owner can change a running task.".to_owned())
+            } else {
+                let mut snapshot = state.snapshot.lock().await;
+                let mut consent = context.session_consent.lock().expect("session consent");
+                match consent.stage_correction() {
+                    Ok(id) => {
+                        snapshot.request_id = Some(request_id);
+                        snapshot.error = None;
+                        return Ok(id);
+                    }
+                    Err(why) => Some(why),
+                }
+            }
+        }
         Some(reply) => Some(reply),
         None => {
             let runtime = context.session_runtime.lock().await.clone();

@@ -442,6 +442,7 @@ pub async fn outcome(view: Shared, result: &serde_json::Value, token: &str, gene
             if !still(&view) {
                 return;
             }
+            view.borrow_mut().capture_token = Some(token.to_owned());
             if let Err(error) = crate::submit_transcript(view.clone(), text, after).await
                 && still(&view)
             {

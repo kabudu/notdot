@@ -1475,3 +1475,75 @@ for line in sys.stdin:
     assert!(bridge.answer_confirmation(&second, true).await.is_err());
     bridge.shutdown().await;
 }
+
+#[tokio::test]
+async fn voice_correction_pins_original_turn_and_requires_matching_receipt() {
+    use notdot_core::{
+        session_control::{Action, Consent, Decision, Mode},
+        session_runtime::SessionRuntime,
+    };
+    let (_dir, path) = server(
+        r#"import json,sys
+count=0
+for line in sys.stdin:
+ m=json.loads(line); method=m.get('method')
+ if method=='initialize': r={}
+ elif method=='thread/resume': r={'thread':{'id':'target','name':'Synthetic','status':{'type':'idle'}}}
+ elif method=='turn/start': r={'turn':{'id':'first'}}
+ elif method=='turn/steer':
+  count+=1
+  assert m['params']=={'threadId':'target','expectedTurnId':'first','input':[{'type':'text','text':'Draft only.'}]}
+  r={'turnId':'first' if count==1 else 'wrong'}
+  if count==2:
+   print(json.dumps({'method':'turn/started','params':{'threadId':'target','turn':{'id':'replacement'}}}),flush=True)
+ else:continue
+ print(json.dumps({'id':m['id'],'result':r}),flush=True)
+"#,
+    );
+    let session = SessionRuntime::connect(&path).await.unwrap();
+    let (start, _guard) = session_authority(Action::Send, "target", "Prepare a draft");
+    session.execute(start).await.unwrap();
+    let mut pending = Vec::new();
+    for _ in 0..3 {
+        let mut consent = Consent::default();
+        consent.begin_voice(
+            Mode::Confirm,
+            "Actually, change the running task to Draft only.",
+            session.steering_targets().await,
+        );
+        let id = consent.stage_correction().unwrap();
+        assert!(matches!(consent.question(&id), Ok(Decision::Ask(_))));
+        pending.push((consent, id));
+    }
+    for ((mut consent, id), expected) in
+        pending
+            .into_iter()
+            .zip(["Added", "didn’t confirm", "ended or changed"])
+    {
+        let request = consent
+            .answer(&id, "yes please add that instruction")
+            .unwrap()
+            .unwrap();
+        let result = session.execute(request).await;
+        if expected == "Added" {
+            assert!(result.unwrap().contains(expected));
+        } else {
+            assert!(result.unwrap_err().contains(expected));
+        }
+        if expected == "didn’t confirm" {
+            tokio::time::timeout(std::time::Duration::from_secs(2), async {
+                while !session
+                    .working_tasks()
+                    .await
+                    .iter()
+                    .any(|t| t.key.ends_with(":replacement"))
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+    session.shutdown().await;
+}

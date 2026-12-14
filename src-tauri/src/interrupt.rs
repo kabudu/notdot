@@ -512,6 +512,18 @@ pub async fn interrupt_collect(
         .interrupt
         .take_trigger(&session, &token)
         .ok_or("Interruption expired")?;
+    let generation = state.quota.generation();
+    let provider = state
+        .snapshot
+        .lock()
+        .await
+        .settings
+        .transcription_id()
+        .to_string();
+    let (mut feed, recognition) =
+        crate::transcription::interruption(state.inner().clone(), token.clone());
+    tokio::pin!(recognition);
+    let mut early_failure = None;
     let started = Instant::now();
     let audio = loop {
         if refusal(&state).await.is_some()
@@ -534,6 +546,7 @@ pub async fn interrupt_collect(
             if capture.last_audio.elapsed() > IDLE_LIMIT {
                 return Err("Microphone stopped".into());
             }
+            feed.push(&capture.utterance.audio, capture.utterance.complete)?;
             if capture.utterance.complete {
                 Some(std::mem::take(&mut capture.utterance.audio))
             } else {
@@ -546,7 +559,15 @@ pub async fn interrupt_collect(
         if started.elapsed() > Duration::from_secs(14) {
             return Err("Interruption timed out".into());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Poll the same recognition future throughout. Dropping this command
+        // cancels the stream, including when the reply owner changes.
+        tokio::select! {
+            result = &mut recognition => {
+                early_failure = Some(result.err().ok_or("Unexpected early transcript")?);
+                break zeroize::Zeroizing::new(Vec::new());
+            }
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
     };
     let continuity = if state.speakers.needs_identification() {
         Some((
@@ -561,16 +582,13 @@ pub async fn interrupt_collect(
     } else {
         None
     };
-    let generation = state.quota.generation();
-    let provider = state
-        .snapshot
-        .lock()
-        .await
-        .settings
-        .transcription_id()
-        .to_string();
-    let heard =
-        crate::transcription::interruption(state.inner().clone(), token.clone(), &audio).await;
+    let heard = if let Some(error) = early_failure {
+        Err(error)
+    } else {
+        tokio::time::timeout(Duration::from_secs(15), recognition)
+            .await
+            .map_err(|_| "Interruption recognition timed out")?
+    };
     let heard = match heard {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))

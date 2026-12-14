@@ -160,43 +160,68 @@ impl Streaming {
         }
     }
 }
-/// Recognise one bounded echo-cancelled interruption through the configured
-/// streaming backend and the same native speaker-admission path as captures.
-pub async fn interruption(
+const INTERRUPT_FRAME: usize = 16_000 * 80 / 1000;
+const INTERRUPT_QUEUE: usize = 192_000_usize.div_ceil(INTERRUPT_FRAME) + 1;
+
+/// Stream complete 80 ms chunks while the interruption is still being
+/// captured. Only the final chunk may be shorter. The original samples stay
+/// available for the speaker continuity check.
+pub(crate) struct InterruptFeed {
+    send: mpsc::Sender<Input>,
+    sent: usize,
+    sequence: u64,
+}
+impl InterruptFeed {
+    pub fn push(&mut self, samples: &[f32], complete: bool) -> Result<(), String> {
+        if samples.len() > 192_000 || samples.len() < self.sent {
+            return Err("Interruption audio changed or was too long.".into());
+        }
+        for chunk in samples[self.sent..].chunks(INTERRUPT_FRAME) {
+            if chunk.len() < INTERRUPT_FRAME && !complete {
+                break;
+            }
+            if chunk.iter().any(|s| !s.is_finite()) {
+                return Err("Invalid interruption audio".into());
+            }
+            let pcm = chunk
+                .iter()
+                .flat_map(|s| ((s.clamp(-1., 1.) * 32767.) as i16).to_le_bytes())
+                .collect();
+            self.send
+                .try_send(Input::Audio {
+                    sequence: self.sequence,
+                    pcm,
+                })
+                .map_err(|_| "Interruption recognition stopped.")?;
+            self.sequence += 1;
+            self.sent += chunk.len();
+        }
+        if complete {
+            self.send
+                .try_send(Input::Finish {
+                    sequence: self.sequence,
+                })
+                .map_err(|_| "Interruption recognition stopped.")?;
+        }
+        Ok(())
+    }
+}
+pub(crate) fn interruption(
     state: Arc<AppState>,
     token: String,
-    samples: &[f32],
-) -> Result<String, VoiceError> {
-    if samples.len() > 192_000 || samples.iter().any(|s| !s.is_finite()) {
-        return Err(VoiceError::new(
-            VoiceErrorKind::InvalidInput,
-            "Invalid interruption audio",
-        ));
-    }
-    let (send, input) = mpsc::channel(64);
-    let mut sequence = 0;
-    for chunk in samples.chunks(3_200) {
-        let pcm = chunk
-            .iter()
-            .flat_map(|s| ((s.clamp(-1., 1.) * 32767.) as i16).to_le_bytes())
-            .collect();
-        send.try_send(Input::Audio { sequence, pcm }).map_err(|_| {
-            VoiceError::new(VoiceErrorKind::InvalidInput, "Interruption is too long")
-        })?;
-        sequence += 1;
-    }
-    send.try_send(Input::Finish { sequence })
-        .map_err(|_| VoiceError::new(VoiceErrorKind::InvalidInput, "Interruption is too long"))?;
-    drop(send);
-    tokio::time::timeout(Duration::from_secs(15), run(state, token, 16_000, input))
-        .await
-        .map_err(|_| {
-            VoiceError::new(
-                VoiceErrorKind::Network,
-                "Interruption recognition timed out",
-            )
-        })?
-        .result
+) -> (
+    InterruptFeed,
+    impl Future<Output = Result<String, VoiceError>>,
+) {
+    let (send, input) = mpsc::channel(INTERRUPT_QUEUE);
+    (
+        InterruptFeed {
+            send,
+            sent: 0,
+            sequence: 0,
+        },
+        async move { run(state, token, 16_000, input).await.result },
+    )
 }
 
 async fn run(
@@ -205,6 +230,20 @@ async fn run(
     rate: u32,
     mut input: mpsc::Receiver<Input>,
 ) -> Completion {
+    // Prepare routing locally while listening. Only the admitted profile can
+    // consume this snapshot, and only for the final transcript of this capture.
+    let context = state.context();
+    // Never stall microphone capture behind a runtime still connecting.
+    let runtime = context
+        .session_runtime
+        .try_lock()
+        .ok()
+        .and_then(|slot| slot.clone());
+    let targets = if let Some(runtime) = runtime {
+        runtime.steering_targets().await
+    } else {
+        Default::default()
+    };
     let mut prelude = std::collections::VecDeque::new();
     let mut pcm = zeroize::Zeroizing::new(Vec::new());
     // Identification runs locally before opening the provider connection. Hold
@@ -278,6 +317,9 @@ async fn run(
             }
         };
 
+    if context.id == identity.profile && !crate::profile_access::member(&identity) {
+        *context.voice_targets.lock().await = Some((token.clone(), targets));
+    }
     let backend = match recognition_backend(&state).await {
         Ok(backend) => backend,
         Err(_) => {
@@ -549,6 +591,58 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn interruptions_stream_before_silence_without_replaying_the_prefix() {
+        let (send, mut rx) = mpsc::channel(64);
+        let mut feed = InterruptFeed {
+            send,
+            sent: 0,
+            sequence: 0,
+        };
+        let mut audio = vec![0.5; INTERRUPT_FRAME];
+        feed.push(&audio[..INTERRUPT_FRAME - 1], false).unwrap();
+        assert!(rx.try_recv().is_err());
+        feed.push(&audio, false).unwrap();
+        assert!(
+            matches!(rx.try_recv(),Ok(Input::Audio{sequence:0,pcm}) if pcm.len()==2 * INTERRUPT_FRAME)
+        );
+        feed.push(&audio, false).unwrap();
+        assert!(rx.try_recv().is_err());
+        audio.extend([-1., 1.]);
+        feed.push(&audio, true).unwrap();
+        assert!(matches!(rx.try_recv(),Ok(Input::Audio{sequence:1,pcm}) if pcm.len()==4));
+        assert!(matches!(rx.try_recv(), Ok(Input::Finish { sequence: 2 })));
+        assert!(rx.try_recv().is_err());
+    }
+    #[test]
+    fn interruption_feed_rejects_truncation_bad_audio_and_lost_receiver() {
+        let (send, rx) = mpsc::channel(64);
+        let mut feed = InterruptFeed {
+            send,
+            sent: 0,
+            sequence: 0,
+        };
+        assert!(feed.push(&[f32::NAN], true).is_err());
+        assert!(feed.push(&vec![0.; 192001], true).is_err());
+        feed.push(&[0.; INTERRUPT_FRAME], false).unwrap();
+        assert!(feed.push(&[], false).is_err());
+        drop(rx);
+        assert!(feed.push(&[0.; 2 * INTERRUPT_FRAME], true).is_err());
+    }
+    #[test]
+    fn longest_interruption_fits_even_if_connection_is_still_starting() {
+        let (send, mut rx) = mpsc::channel(INTERRUPT_QUEUE);
+        let mut feed = InterruptFeed {
+            send,
+            sent: 0,
+            sequence: 0,
+        };
+        feed.push(&vec![0.; 192000], true).unwrap();
+        for n in 0..150 {
+            assert!(matches!(rx.try_recv(),Ok(Input::Audio{sequence,..}) if sequence==n));
+        }
+        assert!(matches!(rx.try_recv(), Ok(Input::Finish { sequence: 150 })));
+    }
     #[test]
     fn segments_are_bounded_and_do_not_replace_stable_text() {
         let mut t = "first".to_string();

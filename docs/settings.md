@@ -74,6 +74,14 @@ Choose what it may do under **Other Codex chats**:
 | **Confirm before sending** | Read back the destination and instruction before each change. Say **“yes, please send that message”**, or **“yes, please stop that task”** for stopping a task. A bare “yes” does not approve it. |
 | **Send when asked** | Act directly on an exact request such as **“Tell Website to make the button clearer”**, using the chat's saved name and your original words. Different or ambiguous wording is read back for confirmation. |
 
+### Change a running task by voice
+
+When notdot has one task running in another Codex chat, say **“Actually, change that task to compare train fares for Friday.”** Use your usual wake phrase or click the orb first. If you’ve enabled voice interruption, you can also say it while notdot is speaking.
+
+notdot reads back the chat and the change. Say **“Yes, please add that instruction”** or **“No”**. This shortcut always asks, even in **Send when asked** mode, because you didn’t name a chat. It’s available to the owner with chat changes enabled. If several tasks are running, name the chat instead.
+
+The task keeps running while you speak. A correction can’t undo work already done. If the original task ends before you confirm, notdot won’t send the instruction to a replacement task. Check the result before starting new work.
+
 ### Hear task results
 
 Add **“and let me know when it’s done”** to a request, for example **“Tell Website to make the button clearer, and let me know when it’s done.”** Or turn on **Report task results** to receive reports for tasks notdot starts from then on. This does not change your chat-control permissions.

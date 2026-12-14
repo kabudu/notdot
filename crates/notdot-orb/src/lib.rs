@@ -1944,6 +1944,12 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
     }
     {
         let mut v = view.borrow_mut();
+        // A local task correction goes straight to the existing read-back
+        // and approval flow. There is no companion reply to synthesise.
+        if turn.starts_with("session-") {
+            v.local_phase = None;
+            return Ok(());
+        }
         v.voice_pending = true;
         v.reply_turn = turn;
         v.speech_queue = speech_queue::SpeechQueue::default();
@@ -3625,6 +3631,11 @@ pub fn start() -> Result<(), JsValue> {
                         let generation = companion.borrow().generation;
                         {
                             let mut v = companion.borrow_mut();
+                            // Once a proposal owns cancellation, starting its
+                            // answer capture must not stop the original request.
+                            if id.starts_with("session-") {
+                                v.request_id = None;
+                            }
                             v.confirmation_listening = Some(id.clone());
                             v.consent_heard_voice = false;
                             v.consent_silence = None;

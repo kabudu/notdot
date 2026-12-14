@@ -358,6 +358,24 @@ impl SessionRuntime {
         }
         queue.front().cloned()
     }
+    /// The active map is bounded to four tasks. Snapshot only local metadata,
+    /// without touching Codex, the filesystem or the network during capture.
+    pub async fn steering_targets(&self) -> crate::session_control::Targets {
+        use crate::session_control::{Target, Targets};
+        Targets(
+            self.active
+                .lock()
+                .await
+                .iter()
+                .map(|(id, task)| Target {
+                    thread: id.clone(),
+                    title: task.title.clone(),
+                    turn: task.turn.clone(),
+                })
+                .collect(),
+        )
+    }
+
     pub async fn working_tasks(&self) -> Vec<Task> {
         let mut tasks: Vec<_> = self
             .active
@@ -640,13 +658,27 @@ impl SessionRuntime {
             if !authority.is_valid() {
                 return Err("Chat action cancelled or expired".into());
             }
+            if authority
+                .expected_turn()
+                .is_some_and(|expected| expected != turn)
+            {
+                return Err("That task ended or changed. Nothing was sent to the new task.".into());
+            }
             match plan.action {
                 Action::Steer => {
-                    if notify && let Some(task) = self.active.lock().await.get_mut(&plan.thread_id)
+                    let receipt = self.bridge.call("turn/steer",json!({"threadId":plan.thread_id,"expectedTurnId":turn,"input":[{"type":"text","text":plan.message}]})).await?;
+                    if receipt["turnId"].as_str() != Some(turn.as_str()) {
+                        return Err(
+                            "Codex didn’t confirm the change. Check the chat before trying again."
+                                .into(),
+                        );
+                    }
+                    if notify
+                        && let Some(task) = self.active.lock().await.get_mut(&plan.thread_id)
+                        && task.turn.as_deref() == Some(turn.as_str())
                     {
                         task.notify = true;
                     }
-                    self.bridge.call("turn/steer",json!({"threadId":plan.thread_id,"expectedTurnId":turn,"input":[{"type":"text","text":plan.message}]})).await?;
                     Ok(format!("Added the instruction to {}.", plan.title))
                 }
                 Action::Stop => {
