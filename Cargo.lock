@@ -2708,7 +2708,7 @@ dependencies = [
 
 [[package]]
 name = "notdot"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2748,7 +2748,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-core"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "base64 0.22.1",
  "mnemara",
@@ -2763,7 +2763,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-host"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "core-foundation 0.10.1",
  "libc",
@@ -2778,7 +2778,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-orb"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "js-sys",
  "serde",
@@ -2791,7 +2791,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-speakers"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "hound",
  "ring",
@@ -2803,7 +2803,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-voice"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -2818,7 +2818,7 @@ dependencies = [
 
 [[package]]
 name = "notdot-wake-runtime"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "hound",
  "rubato",
