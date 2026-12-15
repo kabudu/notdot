@@ -260,9 +260,24 @@ pub fn correction(text: &str) -> Option<&str> {
     if let Some(message) = strip_command(text, "they change that task to ") {
         return Some(message);
     }
-    let body = strip_command(text, "actually, ")
-        .or_else(|| strip_command(text, "actually "))
-        .unwrap_or(text);
+    // Consume only a short spoken preamble at the beginning. Never search
+    // through a sentence for a command, or normalise the instruction itself.
+    let mut body = text;
+    for _ in 0..4 {
+        let Some((lead, rest)) =
+            body.split_once(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '…' | '—'))
+        else {
+            break;
+        };
+        if !["actually", "um", "uh", "erm", "er", "please"]
+            .iter()
+            .any(|word| lead.eq_ignore_ascii_case(word))
+        {
+            break;
+        }
+        body = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '…' | '—'));
+    }
     [
         "change the running task to ",
         "tell the running task to ",
@@ -540,6 +555,32 @@ mod tests {
             title: "Website".into(),
             turn: Some("turn-A".into()),
         }
+    }
+
+    #[test]
+    fn spoken_preambles_do_not_change_or_invent_instructions() {
+        for text in [
+            "Actually, um, change that task to end immediately with the word silver moon.",
+            "Um... Actually — please change that task to end immediately with the word silver moon.",
+            "Actually… erm, change that task to end immediately with the word silver moon.",
+        ] {
+            assert_eq!(
+                correction(text),
+                Some("end immediately with the word silver moon.")
+            );
+        }
+        for text in [
+            "Actually, um, don't change that task to blue",
+            "Did you change that task to blue?",
+            "Actually, say change that task to blue",
+            "Um, actually, what is five plus seven?",
+        ] {
+            assert_eq!(correction(text), None);
+        }
+        assert_eq!(
+            correction("Actually, uh, change that task to Keep ‘um’ in the text."),
+            Some("Keep ‘um’ in the text.")
+        );
     }
 
     #[test]

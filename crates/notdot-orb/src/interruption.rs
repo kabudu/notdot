@@ -149,13 +149,39 @@ pub fn wanted(view: &Shared) -> bool {
         && !crate::dialog("panel").open()
         && speaking(&v)
 }
-/// A reply is being spoken: from its first sentence until its last ends,
-/// including the gaps between sentences, or a single clip is playing.
-/// Listening for the whole reply opens the echo-cancelled microphone once,
-/// instead of reopening it (and re-converging echo cancellation) per sentence.
+/// Only a companion reply owns an interruptible turn. Opening a microphone
+/// over a confirmation, receipt or preview can reconfigure the output device
+/// mid-clip and would associate the interruption with an unrelated old turn.
 fn speaking(v: &crate::View) -> bool {
-    (v.speech_worker && v.speech_started == Some(v.generation))
-        || v.audio.as_ref().is_some_and(|a| !a.paused() && !a.ended())
+    v.speech_worker && v.speech_started == Some(v.generation)
+}
+
+/// Probe before the first reply starts. Do not change the audio route in the
+/// middle of a clip, or compete with the separate approval capture.
+pub async fn prepare_reply(view: &Shared) {
+    {
+        let mut v = view.borrow_mut();
+        let s = &v.snapshot;
+        if !s.settings.interrupt_enabled
+            || s.settings.microphone_muted
+            || !s.window_visible
+            || !s.settings.onboarding_complete
+            || v.interrupt_supported.is_some()
+            || v.interrupt_checking
+            || v.confirmation_listening.is_some()
+            || v.update_listening.is_some()
+            || crate::dialog("panel").open()
+        {
+            return;
+        }
+        v.interrupt_checking = true;
+    }
+    let ok = check_support().await.unwrap_or(false);
+    let mut v = view.borrow_mut();
+    if v.snapshot.settings.interrupt_enabled {
+        v.interrupt_supported = Some(ok);
+    }
+    v.interrupt_checking = false;
 }
 
 /// Start, keep or stop listening to match the current state. Called each tick.
@@ -234,27 +260,8 @@ pub async fn stop_listening() {
     let _ = call("interrupt_end", json!({})).await;
 }
 
-/// Per-poll housekeeping: check support once when needed, keep listening in
-/// step with playback, and never leave a reply held without a capture.
+/// Keep listening in step with playback and release abandoned holds.
 pub fn tick(view: &Shared, snapshot: &crate::Snapshot) {
-    let enabled = snapshot.settings.interrupt_enabled;
-    let check = {
-        let v = view.borrow();
-        enabled
-            && v.interrupt_supported.is_none()
-            && !v.interrupt_checking
-            && v.audio.as_ref().is_some_and(|a| !a.paused() && !a.ended())
-    };
-    if check {
-        view.borrow_mut().interrupt_checking = true;
-        let target = view.clone();
-        spawn_local(async move {
-            let ok = check_support().await.unwrap_or(false);
-            let mut v = target.borrow_mut();
-            v.interrupt_supported = Some(ok);
-            v.interrupt_checking = false;
-        });
-    }
     let stalled = {
         let v = view.borrow();
         v.interrupt_hold.is_some_and(|since| {

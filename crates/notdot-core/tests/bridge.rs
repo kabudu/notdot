@@ -741,6 +741,8 @@ for line in sys.stdin:
   assert m['params']['input'][0]['type']=='text' and m['params']['input'][0]['text'].startswith('Do the staged task\n\nTask reporting for notdot:')
   r={'turn':{'id':'target-turn'}}
  elif method=='turn/steer':
+  reporting=m['params']['input'].pop()
+  assert reporting['type']=='text' and reporting['text'].startswith('Task reporting for notdot: apply the correction now.')
   assert m['params']=={'threadId':'target','expectedTurnId':'target-turn','input':[{'type':'text','text':'Use short sentences'}]};r={'turnId':'target-turn'}
  elif method=='turn/interrupt':
   interrupts+=1
@@ -1491,8 +1493,10 @@ for line in sys.stdin:
  elif method=='thread/resume': r={'thread':{'id':'target','name':'Synthetic','status':{'type':'idle'}}}
  elif method=='turn/start': r={'turn':{'id':'first'}}
  elif method=='turn/steer':
+  reporting=m['params']['input'].pop()
+  assert reporting['type']=='text' and reporting['text'].startswith('Task reporting for notdot: apply the correction now.')
   count+=1
-  assert m['params']=={'threadId':'target','expectedTurnId':'first','input':[{'type':'text','text':'Draft only.'}]}
+  assert m['params']=={'threadId':'target','expectedTurnId':'first','input':[{'type':'text','text':'end immediately with the word silver moon.'}]}
   r={'turnId':'first' if count==1 else 'wrong'}
   if count==2:
    print(json.dumps({'method':'turn/started','params':{'threadId':'target','turn':{'id':'replacement'}}}),flush=True)
@@ -1508,7 +1512,7 @@ for line in sys.stdin:
         let mut consent = Consent::default();
         consent.begin_voice(
             Mode::Confirm,
-            "Actually, change the running task to Draft only.",
+            "Actually, um, change that task to end immediately with the word silver moon.",
             session.steering_targets().await,
         );
         let id = consent.stage_correction().unwrap();

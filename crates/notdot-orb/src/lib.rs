@@ -25,6 +25,39 @@ use web_sys::{
     HtmlInputElement,
 };
 #[wasm_bindgen(inline_js = r#"
+// Numeric media diagnostics only. Never attach a Web Audio node to the
+// output: doing so changes WebKit's playback path. No samples or URLs.
+const clocks = new WeakMap();
+let playback = {clips:0, waits:0, stalls:0, pauses:0, errors:0, maxLagMs:0, maxGapMs:0};
+export function watchClip(audio) {
+    playback.clips++;
+    if (clocks.has(audio)) return;
+    const state = {last:null, ended:null};
+    clocks.set(audio, state);
+    const reset = () => { state.last = null; };
+    audio.addEventListener('playing', () => {
+        const now = performance.now();
+        if (state.ended !== null && now - state.ended < 2000)
+            playback.maxGapMs = Math.max(playback.maxGapMs, Math.round(now - state.ended));
+        state.ended = null;
+        state.last = [now, audio.currentTime];
+    });
+    audio.addEventListener('timeupdate', () => {
+        if (!state.last || audio.paused || audio.seeking) return;
+        const now = performance.now();
+        const lag = now - state.last[0] - (audio.currentTime - state.last[1])*1000;
+        if (Number.isFinite(lag) && lag > 80)
+            playback.maxLagMs = Math.max(playback.maxLagMs, Math.round(lag));
+        state.last = [now, audio.currentTime];
+    });
+    audio.addEventListener('waiting', () => { if (state.last) playback.waits++; reset(); });
+    audio.addEventListener('stalled', () => { playback.stalls++; });
+    audio.addEventListener('error', () => { playback.errors++; reset(); });
+    audio.addEventListener('pause', () => { if (!audio.ended && state.last) playback.pauses++; reset(); });
+    audio.addEventListener('ended', () => { state.ended = performance.now(); reset(); });
+    audio.addEventListener('emptied', reset);
+}
+export function playbackStats() { return {...playback}; }
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
@@ -74,6 +107,10 @@ async function resizeWindow(w,h){
 }
 "#)]
 extern "C" {
+    #[wasm_bindgen(js_name=watchClip)]
+    fn watch_clip(audio: &web_sys::HtmlAudioElement);
+    #[wasm_bindgen(js_name=playbackStats)]
+    fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
     fn listen_capture(f: &js_sys::Function) -> js_sys::Promise;
@@ -1752,10 +1789,30 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             synthesize_sentence(view.clone(), (generation, stream), seq, text, context);
         }
         if let Some((url, sentence)) = next {
+            if view.borrow().speech_started.is_none() {
+                interruption::prepare_reply(&view).await;
+                if view.borrow().generation != generation {
+                    let _ = web_sys::Url::revoke_object_url(&url);
+                    return Ok(());
+                }
+            }
             {
                 let mut v = view.borrow_mut();
                 v.playing_text = sentence;
                 v.speech_started = Some(generation);
+            }
+            // Give echo cancellation a bounded head start before the first
+            // sample. Never wait on a device or permission prompt indefinitely.
+            interruption::sync(&view);
+            for _ in 0..25 {
+                if !view.borrow().interrupt_starting {
+                    break;
+                }
+                speech_delay(10).await?;
+            }
+            if view.borrow().generation != generation {
+                let _ = web_sys::Url::revoke_object_url(&url);
+                return Ok(());
             }
             start_clip(&view, url).await?;
             // Native synthesis already paused wake listening; this keeps the
@@ -1841,6 +1898,7 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
         view.borrow_mut().audio_ended = Some(ended);
     }
     view.borrow_mut().meter.clear_playback();
+    watch_clip(&audio);
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
@@ -4154,7 +4212,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });

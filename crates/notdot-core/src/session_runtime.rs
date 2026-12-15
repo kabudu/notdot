@@ -667,7 +667,19 @@ impl SessionRuntime {
             }
             match plan.action {
                 Action::Steer => {
-                    let receipt = self.bridge.call("turn/steer",json!({"threadId":plan.thread_id,"expectedTurnId":turn,"input":[{"type":"text","text":plan.message}]})).await?;
+                    let receipt = self
+                        .bridge
+                        .call(
+                            "turn/steer",
+                            json!({
+                                "threadId":plan.thread_id, "expectedTurnId":turn,
+                                "input":[
+                                    {"type":"text","text":plan.message},
+                                    {"type":"text","text":task_awareness::REVISION_REPORT}
+                                ]
+                            }),
+                        )
+                        .await?;
                     if receipt["turnId"].as_str() != Some(turn.as_str()) {
                         return Err(
                             "Codex didn’t confirm the change. Check the chat before trying again."

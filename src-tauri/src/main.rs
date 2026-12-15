@@ -217,7 +217,18 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_millis() as u64;
-    let current = json!({"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
+    let playback = [
+        "clips", "waits", "stalls", "pauses", "errors", "maxLagMs", "maxGapMs",
+    ]
+    .into_iter()
+    .map(|key| {
+        (
+            key.to_owned(),
+            json!(report["playback"][key].as_u64().unwrap_or(0)),
+        )
+    })
+    .collect::<serde_json::Map<_, _>>();
+    let current = json!({"playback":playback,"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
     if mode == "speaking" {
         log.peak_speaking_rms = log.peak_speaking_rms.max(rms);
     }
