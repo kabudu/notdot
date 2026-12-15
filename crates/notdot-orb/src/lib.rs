@@ -141,6 +141,8 @@ struct Settings {
     voice_provider: String,
     speech_language: String,
     stt_provider: String,
+    #[serde(default)]
+    codex_voice: bool,
     voice_name: String,
     memory_enabled: bool,
     #[serde(default)]
@@ -190,6 +192,8 @@ struct Snapshot {
     key_checking: bool,
     key_authorized: bool,
     stt_ready: bool,
+    #[serde(default)]
+    codex_voice_status: Option<String>,
     window_visible: bool,
     version: String,
     desktop_launch_supported: bool,
@@ -351,6 +355,17 @@ fn document() -> web_sys::Document {
     window().document().expect("notdot document exists")
 }
 fn show_stt_fields() {
+    let codex = input("codex-voice").checked();
+    element("recognition-label").set_text_content(Some(if codex {
+        "Backup speech recognition"
+    } else {
+        "Speech recognition"
+    }));
+    if codex {
+        let _ = element("codex-fallback").remove_attribute("hidden");
+    } else {
+        let _ = element("codex-fallback").set_attribute("hidden", "");
+    }
     if select("stt-provider").value() == "deepgram" {
         let _ = element("deepgram-settings").remove_attribute("hidden");
     } else {
@@ -1446,6 +1461,7 @@ fn open_panel(view: &Shared) {
     select("provider").set_value(&s.voice_provider);
     select("speech-language").set_value(&s.speech_language);
     select("stt-provider").set_value(&s.stt_provider);
+    input("codex-voice").set_checked(s.codex_voice);
     show_stt_fields();
     render_voice_options(view, &s.voice_id, &s.voice_name);
     apply_theme(s.hue);
@@ -2680,6 +2696,9 @@ pub fn start() -> Result<(), JsValue> {
         apply_theme(hue);
     });
     let target = view.clone();
+    on(element("codex-voice").as_ref(), "change", |_| {
+        show_stt_fields()
+    });
     on(element("stt-provider").as_ref(), "change", |_| {
         show_stt_fields();
     });
@@ -3005,6 +3024,7 @@ pub fn start() -> Result<(), JsValue> {
         }
         settings.speech_language = select("speech-language").value();
         settings.stt_provider = select("stt-provider").value();
+        settings.codex_voice = input("codex-voice").checked();
         settings.memory_enabled = input("memory").checked();
         settings.session_control = if input("session-direct").checked() {
             "when_asked"
@@ -3533,6 +3553,11 @@ pub fn start() -> Result<(), JsValue> {
                     )));
                     let _ = element("authorize-key")
                         .toggle_attribute_with_force("hidden", snapshot.key_authorized);
+                    let status = element("codex-voice-status");
+                    let line = snapshot.codex_voice_status.as_deref().unwrap_or_default();
+                    if status.text_content().as_deref() != Some(line) {
+                        status.set_text_content(Some(line));
+                    }
                     if !element("authorize-stt-key").has_attribute("disabled") {
                         element("stt-key-status").set_text_content(Some(if snapshot.stt_ready && snapshot.settings.stt_provider=="deepgram" {"Deepgram is ready."}else{"Already saved a Deepgram key? Allow access above. Otherwise, enter a new key."}));
                     }

@@ -139,14 +139,17 @@ pub struct Bridge {
     confirmations: confirmations::Pending,
 }
 impl Bridge {
+    pub(crate) async fn connect_dictation(binary: &Path, scratch: &Path) -> Result<Self, String> {
+        Self::connect_inner(binary, None, true, None, None, Some(scratch)).await
+    }
     pub async fn connect(binary: &Path) -> Result<Self, String> {
-        Self::connect_inner(binary, None, false, None, None).await
+        Self::connect_inner(binary, None, false, None, None, None).await
     }
     pub async fn connect_with_chat_tools(binary: &Path, executable: &Path) -> Result<Self, String> {
-        Self::connect_inner(binary, Some(executable.to_owned()), false, None, None).await
+        Self::connect_inner(binary, Some(executable.to_owned()), false, None, None, None).await
     }
     pub async fn connect_for_session_control(binary: &Path) -> Result<Self, String> {
-        Self::connect_inner(binary, None, true, None, None).await
+        Self::connect_inner(binary, None, true, None, None, None).await
     }
     /// Give the bundled read-only helper only the host's own settings path.
     /// It is a process argument, never a model-supplied tool argument.
@@ -160,6 +163,7 @@ impl Bridge {
             Some(executable.to_owned()),
             false,
             Some(settings_path.to_owned()),
+            None,
             None,
         )
         .await
@@ -177,6 +181,7 @@ impl Bridge {
             false,
             Some(settings_path.to_owned()),
             Some(policy),
+            None,
         )
         .await
     }
@@ -186,6 +191,7 @@ impl Bridge {
         unload_immediately: bool,
         settings_path: Option<PathBuf>,
         profile_policy: Option<crate::chat_tools::ChatPolicy>,
+        dictation_dir: Option<&Path>,
     ) -> Result<Self, String> {
         // Some emulated Linux hosts report a successful spawn even when exec
         // cannot find the program, leaving only a misleading broken-pipe error.
@@ -194,6 +200,19 @@ impl Bridge {
         let mut command = Command::new(binary);
         #[cfg(windows)]
         command.creation_flags(0x08000000);
+        if let Some(dir) = dictation_dir {
+            // Resolve Codex first. Dictation should neither inherit a project
+            // workspace nor silently pick up API billing from the environment.
+            command.current_dir(dir);
+            for name in [
+                "OPENAI_API_KEY",
+                "CODEX_API_KEY",
+                "AZURE_OPENAI_API_KEY",
+                "OPENAI_BASE_URL",
+            ] {
+                command.env_remove(name);
+            }
+        }
         command.args(["app-server", "--stdio"]);
         if unload_immediately {
             command.args(["-c", "thread_unload_delay_secs=0"]);

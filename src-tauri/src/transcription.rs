@@ -34,13 +34,20 @@ enum Input {
     Audio { sequence: u64, pcm: Vec<u8> },
     Finish { sequence: u64 },
 }
+#[derive(Debug)]
+pub enum Transcript {
+    Service(String),
+    Codex(Result<String, VoiceError>),
+}
 struct Completion {
+    codex: bool,
     result: Result<String, VoiceError>,
     stats: Option<StreamStats>,
 }
 impl Completion {
     fn failed(error: VoiceError) -> Self {
         Self {
+            codex: false,
             result: Err(error),
             stats: None,
         }
@@ -65,6 +72,13 @@ impl Streaming {
     pub async fn report(&self) -> Report {
         self.report.lock().await.clone()
     }
+    /// Recognition can outlive the wake lease after the WAV has been taken.
+    pub async fn cancel_current(&self) {
+        let token = self.inner.lock().await.as_ref().map(|s| s.token.clone());
+        if let Some(token) = token {
+            self.cancel(&token).await;
+        }
+    }
     pub async fn cancel(&self, token: &str) {
         let mut cancellations = self.cancelled.lock().await;
         let _ = cancellations.cancel(token);
@@ -79,7 +93,7 @@ impl Streaming {
         &self,
         token: &str,
         allow_batch_retry: bool,
-    ) -> Result<Option<String>, VoiceError> {
+    ) -> Result<Option<Transcript>, VoiceError> {
         // Match cancellation's lock order so a concurrent cancel cannot remove
         // a session between the tombstone check and taking its receiver.
         let mut cancellations = self.cancelled.lock().await;
@@ -121,12 +135,24 @@ impl Streaming {
         let result = match result {
             Ok(Ok(result)) => result,
             _ => Completion::failed(VoiceError::new(
-                VoiceErrorKind::Network,
-                "Live transcription did not complete",
+                // The provider may already have received the recording.
+                // Without a completion we cannot safely infer a retry route.
+                VoiceErrorKind::InvalidInput,
+                "Speech recognition did not finish. Please try again.",
             )),
         };
         let mut report = self.report.lock().await;
         report.completed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+        if result.codex {
+            report.mode = if result.result.is_ok() {
+                "codex_clip"
+            } else {
+                "codex_failed"
+            }
+            .into();
+            report.error_kind = result.result.as_ref().err().map(|err| err.kind);
+            return Ok(Some(Transcript::Codex(result.result)));
+        }
         report.stats_available = result.stats.is_some();
         if let Some(stats) = result.stats {
             report.audio_chunks = stats.audio_chunks;
@@ -139,7 +165,7 @@ impl Streaming {
             Ok(text) => {
                 report.mode = "streaming".into();
                 report.error_kind = None;
-                Ok(Some(text))
+                Ok(Some(Transcript::Service(text)))
             }
             Err(error) => {
                 report.error_kind = Some(error.kind);
@@ -224,6 +250,62 @@ pub(crate) fn interruption(
     )
 }
 
+async fn ordinary_owner_request(
+    state: &AppState,
+    token: &str,
+    identity: &notdot_core::profiles::TurnLock,
+) -> bool {
+    if token.starts_with("interrupt-")
+        || token.starts_with("host-voice-")
+        || state.interrupt.capture_owner(token).is_some()
+        || crate::profile_access::member(identity)
+        || (identity.open_fallback && state.speakers.needs_identification())
+    {
+        return false;
+    }
+    let owner = state.profiles.owner();
+    if owner.id != identity.profile
+        || owner
+            .session_consent
+            .lock()
+            .expect("session consent")
+            .waiting()
+        || owner
+            .settings_consent
+            .lock()
+            .expect("settings consent")
+            .waiting()
+        || owner.learning.confirmations.waiting(&owner.memory)
+        || owner.notes.waiting().await
+    {
+        return false;
+    }
+    true
+}
+
+/// Start the isolated runtime while the user speaks. Drain the bounded
+/// microphone channel so a slow start cannot truncate the first words.
+/// On a setup failure all packets are still available to the backup.
+async fn prepare_clip<T>(
+    open: impl Future<Output = Result<T, String>>,
+    input: &mut mpsc::Receiver<Input>,
+    prelude: &mut std::collections::VecDeque<Input>,
+) -> Result<Option<T>, VoiceError> {
+    let opening = tokio::time::timeout(Duration::from_secs(3), open);
+    tokio::pin!(opening);
+    let mut ended = matches!(prelude.back(), Some(Input::Finish { .. }));
+    loop {
+        tokio::select! {
+            ready=&mut opening=>return Ok(ready.ok().and_then(Result::ok)),
+            next=input.recv(),if !ended=>{
+                let packet=next.ok_or_else(|| VoiceError::new(VoiceErrorKind::InvalidInput,"The recording ended unexpectedly."))?;
+                ended=matches!(packet,Input::Finish{..});
+                prelude.push_back(packet);
+                if prelude.len()>=512 {return Ok(None);}
+            }
+        }
+    }
+}
 async fn run(
     state: Arc<AppState>,
     token: String,
@@ -318,6 +400,64 @@ async fn run(
     if context.id == identity.profile && !crate::profile_access::member(&identity) {
         *context.voice_targets.lock().await = Some((token.clone(), targets));
     }
+    let valid = || {
+        state.speakers.validate(&identity).is_ok()
+            && state.context().id == identity.profile
+            && (!token.starts_with("interrupt-") || state.interrupt.capture_owner(&token).is_some())
+    };
+    let use_codex = {
+        let snapshot = state.snapshot.lock().await;
+        if snapshot.settings.microphone_muted {
+            return Completion::failed(VoiceError::new(
+                VoiceErrorKind::Refused,
+                "The microphone is muted.",
+            ));
+        }
+        snapshot.settings.codex_voice
+    };
+    if use_codex && ordinary_owner_request(&state, &token, &identity).await {
+        match prepare_clip(
+            crate::codex_voice::CodexVoice::open(rate),
+            &mut input,
+            &mut prelude,
+        )
+        .await
+        {
+            Ok(Some(mut voice)) => {
+                let result = process_stream(&mut voice, rate, input, prelude, &valid).await;
+                let mut snapshot = state.snapshot.lock().await;
+                if !valid() || !snapshot.settings.codex_voice || snapshot.settings.microphone_muted
+                {
+                    return Completion::failed(VoiceError::new(
+                        VoiceErrorKind::Refused,
+                        "Voice access changed during transcription.",
+                    ));
+                }
+                snapshot.codex_voice_status = Some(if result.is_ok() {
+                    "Codex recognised your last recording."
+                } else {
+                    "Codex couldn’t transcribe your last recording."
+                });
+                return Completion {
+                    codex: true,
+                    result,
+                    stats: None,
+                };
+            }
+            Ok(None) => {
+                // No audio sent to Codex. Replay buffered packets once.
+                state.snapshot.lock().await.codex_voice_status =
+                    Some("Codex couldn’t start for your last recording. Your backup was selected.");
+            }
+            Err(e) => return Completion::failed(e),
+        }
+    }
+    if !valid() || state.snapshot.lock().await.settings.microphone_muted {
+        return Completion::failed(VoiceError::new(
+            VoiceErrorKind::Refused,
+            "Voice access changed before transcription",
+        ));
+    }
     let backend = match recognition_backend(&state).await {
         Ok(backend) => backend,
         Err(_) => {
@@ -336,11 +476,6 @@ async fn run(
     let stream = match backend.start_transcription(rate).await {
         Ok(stream) => stream,
         Err(error) => return Completion::failed(error),
-    };
-    let valid = || {
-        state.speakers.validate(&identity).is_ok()
-            && state.context().id == identity.profile
-            && (!token.starts_with("interrupt-") || state.interrupt.capture_owner(&token).is_some())
     };
     run_stream_with_prelude(stream, rate, input, prelude, &valid).await
 }
@@ -371,7 +506,11 @@ async fn run_stream_with_prelude(
     // fails, so diagnostics can distinguish uploaded audio and observed updates.
     let stats = Some(stream.stats());
     stream.close().await;
-    Completion { result, stats }
+    Completion {
+        codex: false,
+        result,
+        stats,
+    }
 }
 async fn process_stream(
     stream: &mut dyn notdot_voice::realtime::StreamingTranscriber,
@@ -589,6 +728,175 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn codex_never_transcribes_approvals_interruptions_or_members() {
+        use notdot_core::{
+            profiles::{Role, SpeakerOutcome},
+            session_control::{Action, Mode, Plan},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::state(dir.path());
+        let mut identity = crate::test_support::admit(&state, SpeakerOutcome::Disabled)
+            .await
+            .unwrap();
+        let token = identity.capture_token.clone();
+        assert!(ordinary_owner_request(&state, &token, &identity).await);
+        for special in ["interrupt-1", "host-voice-1"] {
+            assert!(!ordinary_owner_request(&state, special, &identity).await);
+        }
+        identity.role = Role::Member;
+        assert!(!ordinary_owner_request(&state, &token, &identity).await);
+        identity.role = Role::Owner;
+        {
+            let owner = state.profiles.owner();
+            let mut consent = owner.session_consent.lock().unwrap();
+            consent.begin(Mode::Confirm, "Tell Website to make the button clearer.");
+            consent.bind("turn");
+            consent
+                .stage(
+                    "turn",
+                    Plan {
+                        action: Action::Send,
+                        thread_id: "other".into(),
+                        title: "Website".into(),
+                        message: "make the button clearer.".into(),
+                        unambiguous: true,
+                    },
+                )
+                .unwrap();
+        }
+        assert!(!ordinary_owner_request(&state, &token, &identity).await);
+    }
+
+    #[tokio::test]
+    async fn codex_unavailable_replays_exactly_one_prefix_to_backup() {
+        let (tx, mut rx) = mpsc::channel(4);
+        tx.send(Input::Audio {
+            sequence: 0,
+            pcm: vec![1, 2, 3, 4],
+        })
+        .await
+        .unwrap();
+        tx.send(Input::Finish { sequence: 1 }).await.unwrap();
+        drop(tx);
+        let mut prelude = Default::default();
+        let unavailable = async {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+            Err::<(), String>("no audio model".into())
+        };
+        assert!(
+            prepare_clip(unavailable, &mut rx, &mut prelude)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(prelude.len(), 2);
+        let mut stream = MockStream {
+            continuous: true,
+            commits: 0,
+            bytes: 0,
+        };
+        assert_eq!(
+            process_stream(&mut stream, 16000, rx, prelude, &|| true)
+                .await
+                .unwrap(),
+            "segment1"
+        );
+        assert_eq!((stream.commits, stream.bytes), (1, 4));
+    }
+
+    #[tokio::test]
+    async fn codex_errors_and_late_results_never_retry_a_recording() {
+        for cancelled in [false, true] {
+            let manager = Streaming::default();
+            let (answer, result) = oneshot::channel();
+            let (input, _) = mpsc::channel(1);
+            *manager.inner.lock().await = Some(Session {
+                input,
+                token: "clip".into(),
+                started: Instant::now(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                result: Some(result),
+                task: tokio::spawn(async {}),
+            });
+            assert!(
+                answer
+                    .send(Completion {
+                        codex: true,
+                        result: Err(VoiceError::new(
+                            VoiceErrorKind::Network,
+                            "failed after submission"
+                        )),
+                        stats: None
+                    })
+                    .is_ok()
+            );
+            if cancelled {
+                manager.cancel_current().await;
+                assert!(manager.take("clip", true).await.is_err());
+            } else {
+                assert!(matches!(
+                    manager.take("clip", true).await,
+                    Ok(Some(Transcript::Codex(Err(_))))
+                ));
+                assert_eq!(manager.report.lock().await.mode, "codex_failed");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn codex_cancelled_during_start_does_not_fall_back() {
+        let (tx, mut rx) = mpsc::channel(1);
+        drop(tx);
+        let err = prepare_clip::<()>(std::future::pending(), &mut rx, &mut Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, VoiceErrorKind::InvalidInput);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ChatGPT sign-in, an audio model and a synthetic WAV"]
+    async fn codex_voice_capture_live() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = crate::test_support::state(temp.path());
+        state.snapshot.lock().await.settings.codex_voice = true;
+        let wav = std::fs::read(std::env::var("NOTDOT_SYNTHETIC_WAV").unwrap()).unwrap();
+        let (rate, pcm) = crate::wav_pcm(&wav).unwrap();
+        let (tx, rx) = mpsc::channel(16);
+        let worker = tokio::spawn(run(state.clone(), "test-owner".into(), rate, rx));
+        for (index, chunk) in pcm.chunks(4096).enumerate() {
+            tx.send(Input::Audio {
+                sequence: index as u64,
+                pcm: chunk.to_vec(),
+            })
+            .await
+            .unwrap();
+        }
+        tx.send(Input::Finish {
+            sequence: pcm.len().div_ceil(4096) as u64,
+        })
+        .await
+        .unwrap();
+        let complete = worker.await.unwrap();
+        assert!(complete.codex, "unexpected fallback: {:?}", complete.result);
+        assert!(state.snapshot.lock().await.codex_voice_status.is_some());
+        let result = complete.result.unwrap();
+        let normal = |s: &str| {
+            s.to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect::<String>()
+        };
+        assert_eq!(
+            normal(&result),
+            normal(&std::env::var("NOTDOT_EXPECTED").unwrap())
+        );
+        assert_eq!(
+            state.snapshot.lock().await.settings.selection(),
+            notdot_core::models::Selection::default()
+        );
+    }
+
     #[test]
     fn interruptions_stream_before_silence_without_replaying_the_prefix() {
         let (send, mut rx) = mpsc::channel(64);

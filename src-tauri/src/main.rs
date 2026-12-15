@@ -3,6 +3,7 @@
 #[cfg(debug_assertions)]
 mod aec_probe;
 mod backup;
+mod codex_voice;
 mod credentials;
 mod diagnostics;
 mod file_dialog;
@@ -59,6 +60,7 @@ struct Snapshot {
     key_checking: bool,
     key_authorized: bool,
     stt_ready: bool,
+    codex_voice_status: Option<&'static str>,
     window_visible: bool,
     active_turn: Option<String>,
     updates: updates::Status,
@@ -632,7 +634,19 @@ async fn recognise_capture(
     audio: Vec<u8>,
 ) -> Result<String, Heard> {
     match state.streaming.take(token, provider != "deepgram").await {
-        Ok(Some(text)) => {
+        Ok(Some(transcription::Transcript::Codex(result))) => {
+            return match result {
+                Ok(text) => Ok(text),
+                Err(error) if error.kind == notdot_voice::VoiceErrorKind::NoSpeech => {
+                    Ok(String::new())
+                }
+                Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
+                    Err(Heard::Refused(error.to_string()))
+                }
+                Err(error) => Err(Heard::Failed(error.to_string())),
+            };
+        }
+        Ok(Some(transcription::Transcript::Service(text))) => {
             return Ok(quota::finish(state, &provider, generation, "stt", Ok(text)).await?);
         }
         // An explicit provider no-speech acknowledgement is an empty capture,
@@ -1079,6 +1093,10 @@ async fn save_settings(
         if !settings.memory_enabled {
             private.learning.cancel();
         }
+    }
+    if settings.codex_voice != snap.settings.codex_voice || settings.microphone_muted {
+        snap.codex_voice_status = None;
+        state.streaming.cancel_current().await;
     }
     let disabled_memory = !settings.memory_enabled;
     snap.settings = settings;
@@ -2645,6 +2663,7 @@ fn main() {
                     key_checking: true,
                     key_authorized: false,
                     stt_ready: false,
+                    codex_voice_status: None,
                     window_visible: !waiting_for_desktop,
                     updates: updates::Status::default(),
                     quota: notdot_voice::quota::Ledger::default().status("", 0),
@@ -2914,6 +2933,7 @@ pub(crate) mod test_support {
                 key_checking: false,
                 key_authorized: false,
                 stt_ready: false,
+                codex_voice_status: None,
                 window_visible: true,
                 updates: updates::Status::default(),
                 quota: notdot_voice::quota::Ledger::default().status("", 0),
