@@ -76,6 +76,7 @@ jobs:
   mobile-foundations:
     name: Mobile foundations (orb contract, link, wake)
     needs: changes
+    if: github.event.repository.private == false && needs.changes.outputs.full == 'true'
     runs-on: ubuntu-22.04
     timeout-minutes: 25
     steps:
@@ -114,6 +115,7 @@ jobs:
   mobile-app-library:
     name: Mobile app library (${{ matrix.target }})
     needs: changes
+    if: github.event.repository.private == false && needs.changes.outputs.full == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -340,12 +342,20 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel]
+        # Intel can spend most of the job compiling the phone-enabled
+        # release binary. Run the independent desktop checks alongside it.
+        include:
+          - os: macos-15
+            suite: all
+          - os: macos-15-intel
+            suite: phones
+          - os: macos-15-intel
+            suite: desktop
     runs-on: ${{ matrix.os }}
     env:
       GGML_NATIVE: "OFF"
       MACOSX_DEPLOYMENT_TARGET: "14.0"
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 65 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
@@ -369,15 +379,19 @@ jobs:
       - name: Verify native archives before Cargo profiles
         run: python3 scripts/prepare_sherpa_archives.py --output "${{ runner.temp }}/notdot-sherpa-archives"
       - name: Test experimental desktop phone integration
+        if: matrix.suite != 'desktop'
         run: |
           cargo test -p notdot --features phones --release --locked phones:: -- --test-threads=1
       - name: Check experimental desktop phone integration
+        if: matrix.suite != 'desktop'
         run: cargo clippy -p notdot --features phones --all-targets --locked -- -D warnings
       - name: Run complete local validation
+        if: matrix.suite != 'phones'
         run: sh scripts/ci-local.sh
       # macOS ships the in-process decoder, not the Windows helper executable.
       # Exercise its real framing and unchanged decode deadline in release mode.
       - name: Exercise the production Mac wake decoder
+        if: matrix.suite != 'phones'
         run: cargo test -p notdot --release wake::fallback::tests::production_framed_fallback_corpus_bypasses_keyword_spotting --locked -- --exact --nocapture --test-threads=1
   linux-native:
     needs: changes
@@ -445,7 +459,7 @@ jobs:
   validation:
     name: validation
     if: always()
-    needs: [changes, content, release-tools, windows-native, windows-metadata, macos, linux-native]
+    needs: [changes, content, mobile-foundations, mobile-app-library, release-tools, windows-native, windows-metadata, macos, linux-native]
     runs-on: ubuntu-22.04
     timeout-minutes: 5
     steps:
