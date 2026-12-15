@@ -27,11 +27,17 @@ The [desktop voice pricing guide](https://learn.chatgpt.com/docs/pricing#how-muc
 
 Our [earlier 89-utterance evaluation](https://github.com/openai/codex/issues/59723) found 35 missing final transcripts. Only one of seven attempts to read supplied text was exact. Those results predate this build. Keep the existing speech services until supported billing, isolated transcription, exact playback and immediate cancellation are verified. Never switch to a paid API silently.
 
+Before replacing a voice service, verify all three conditions.
+
+- Keep the user’s model and effort unchanged. Include Terra on Medium in the comparison.
+- Check that Trusted Voices still separates speakers and that only the authorised person can approve an action.
+- Compare latency, accuracy, reliability and cost on the same recordings. Confirm that cancellation stops playback and prevents pending actions.
+
 ## Earlier WebRTC investigation, 4 November 2026
 
 **A silent WebRTC connection worked with the existing ChatGPT sign-in, without an API key.** The earlier failure applied to WebSocket transport; it did not rule out subscription-authenticated voice.
 
-The bounded local proof used the installed Codex runtime, a fresh temporary read-only chat, Terra on Medium and disabled tools. It received both `thread/realtime/started` and an SDP answer, then established ICE and the data channel in about 2.7 seconds. Cleanup finished after 11.5 seconds. It used a silent synthetic track: no microphone, playback, user message or task execution. Sanitised evidence is kept locally at `.local/task-followups/webrtc-probe/evidence.json`.
+The bounded local proof used the installed Codex runtime, a fresh temporary read-only chat, Terra on Medium and disabled tools. It received both `thread/realtime/started` and an SDP answer, then established ICE and the data channel in about 2.7 seconds. Cleanup finished after 11.5 seconds. It used a silent synthetic track: no microphone, playback, user message or task execution. The sanitised test record is kept locally and is excluded from the repository.
 
 This proves account-authenticated connectivity. It does **not** yet prove usable transcription, spoken replies, accuracy, latency, the amount charged to the account or a stable integration contract.
 

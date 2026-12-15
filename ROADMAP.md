@@ -30,7 +30,7 @@ Completed work and the next additions planned for notdot. Priorities may change 
 
 ## Working together in real time
 
-- **Real-time voice steering.** Let notdot prepare a safe first step while you speak. Say “Actually, just draft it” to change direction. Wait for the full request and any required approval before sending or changing anything.
+- **Prepare work while you speak.** Go beyond correcting a running task by letting notdot prepare a safe first step before you finish speaking. Say “Actually, just draft it” to change direction. Wait for the full request and any required approval before sending or changing anything.
 - **Show me mode.** Ask “Where do I change that?” and have notdot highlight the right control or walk you through the steps on screen. You decide when to click.
 - **Take back control instantly.** Pause notdot’s clicks and typing as soon as you use your mouse or keyboard. Resume only when you ask.
 - **Screen-aware conversation.** Ask “What does this error mean?” and choose which window to share. Show when sharing is active and make it easy to stop.
