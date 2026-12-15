@@ -1,7 +1,7 @@
 //! Relay behind a TLS-terminating reverse proxy, on the local machine.
 //!
-//! Run with the containers from `deploy/relay` (see its README):
-//! `NOTDOT_RELAY_URL=https://localhost:8443 NOTDOT_RELAY_CA=<relay.crt>
+//! Run with the containers and exported NOTDOT_RELAY_TEST_TOKEN from deploy/relay/README.md.
+//! `NOTDOT_RELAY_URL=https://127.0.0.1:8443 NOTDOT_RELAY_CA=<relay.crt>
 //!  cargo test -p notdot-link --test reverse_proxy -- --ignored --test-threads=1`
 //!
 //! The relay certificate is verified against the given root (no

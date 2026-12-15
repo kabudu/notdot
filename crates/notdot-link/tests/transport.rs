@@ -59,6 +59,13 @@ async fn paired(relays: &RelayMap, profile: DeviceProfile) -> (Desktop, Phone) {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].sas, pairing.sas, "both screens show one code");
     assert_eq!(pending[0].device, phone.id());
+    let mut stale = pending[0].clone();
+    stale.name.push_str(" (changed)");
+    assert!(matches!(
+        desktop.approve(&stale),
+        Err(LinkError::OfferUnavailable)
+    ));
+    assert_eq!(desktop.pending(), pending);
     desktop.approve(&pending[0]).unwrap();
     assert!(matches!(
         pairing.outcome().await.unwrap(),

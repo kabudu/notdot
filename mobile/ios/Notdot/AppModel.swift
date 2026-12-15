@@ -78,7 +78,7 @@ final class AppModel: ObservableObject {
         tapToTalk = TapToTalk(
             turns: turns,
             startMicrophone: { try MainActor.assumeIsolated { try capture.start() } },
-            stopMicrophone: { Task { @MainActor in if !AppModel.shared.effects.microphone { capture.stop() } } },
+            stopMicrophone: { Task { @MainActor in if !AppModel.shared.effects.microphone { capture.stop(deactivateSession: !AppModel.shared.replyPlaying && !AppModel.shared.replyMic.isRunning) } } },
             playing: { player.playing },
             onState: { state in Task { @MainActor in
                 AppModel.shared.talk = state
@@ -139,7 +139,10 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private var nowMs: UInt64 { UInt64((clock.now - started).components.seconds * 1000) }
+    private var nowMs: UInt64 {
+        let elapsed = (clock.now - started).components
+        return UInt64(elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000)
+    }
 
     func scenePhase(_ phase: ScenePhase) {
         switch phase {
@@ -305,7 +308,8 @@ final class AppModel: ObservableObject {
 
     func handle(_ event: SessionEvent) {
         if case .stop = event { voiceTurns?.stop() }
-        _ = session.handle(event: AudioCapture.permitted && !silent ? .permissionGranted : .permissionLost, nowMs: nowMs)
+        let permission = session.handle(event: AudioCapture.permitted && !silent ? .permissionGranted : .permissionLost, nowMs: nowMs)
+        if permission.endSurface { apply(permission); return }
         let next = session.handle(event: event, nowMs: nowMs)
         apply(next)
     }
@@ -321,7 +325,7 @@ final class AppModel: ObservableObject {
                 status = "The microphone could not start."
             }
         } else {
-            capture.stop()
+            capture.stop(deactivateSession: !replyPlaying && !replyMic.isRunning)
         }
         if next.surface { showActivity(next) }
         if next.endSurface { endActivity() }

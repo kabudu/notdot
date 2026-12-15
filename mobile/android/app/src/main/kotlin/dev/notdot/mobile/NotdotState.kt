@@ -82,10 +82,10 @@ object NotdotState {
     fun handle(event: SessionEvent, microphonePermitted: Boolean? = null): Effects {
         val now = SystemClock.elapsedRealtime().toULong()
         val current = session(microphonePermitted == true)
-        if (microphonePermitted != null) {
+        val permission = if (microphonePermitted != null) {
             current.handle(if (microphonePermitted && !silent) SessionEvent.PermissionGranted else SessionEvent.PermissionLost, now)
-        }
-        val next = current.handle(event, now)
+        } else null
+        val next = if (permission?.endSurface == true) permission else current.handle(event, now)
         _effects.value = next
         if (event != SessionEvent.Tick || orb.value.mode != OrbMode.LISTENING) _status.value = describe(next.state)
         orb.value = orb.value.copy(wakeReady = next.microphone, mode = if (next.microphone) orb.value.mode else OrbMode.IDLE)

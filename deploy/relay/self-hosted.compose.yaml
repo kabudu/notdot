@@ -21,6 +21,15 @@ services:
   proxy:
     image: caddy:2.11-alpine
     depends_on: [relay]
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 192m
+    cpus: 0.5
+    pids_limit: 128
+    logging: *rotating-logs
+    tmpfs: [/tmp]
     environment:
       NOTDOT_RELAY_DOMAIN: ${NOTDOT_RELAY_DOMAIN:?Run the relay setup script first}
     ports:

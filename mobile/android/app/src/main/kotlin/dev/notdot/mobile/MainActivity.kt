@@ -474,7 +474,7 @@ private fun Home(
                         else -> status
                     }
                     if (voiceStatus != "Tap to talk") {
-                        Text(voiceStatus, color = Color.White, style = MaterialTheme.typography.titleMedium)
+                        Text(voiceStatus, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = Color.White, style = MaterialTheme.typography.titleMedium)
                     }
                     Button({ if (paired) talk(false) else linking = true }, Modifier.heightIn(min = 56.dp).fillMaxWidth()) {
                         Text(
@@ -642,7 +642,11 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
     val context = androidx.compose.ui.platform.LocalContext.current
     // Identity and paired computer survive restarts (Keystore-sealed).
     val store = remember { IdentityStore.standard(context) }
-    var link by remember { mutableStateOf(NotdotState.link ?: runCatching { store.restoreLink() }.getOrElse { PhoneLink() }) }
+    var link by remember { mutableStateOf(NotdotState.link ?: PhoneLink()) }
+    LaunchedEffect(Unit) {
+        val restored = withContext(Dispatchers.IO) { runCatching { store.restoreLink() }.getOrNull() }
+        link = NotdotState.link ?: restored ?: link
+    }
     var qr by remember { mutableStateOf("") }
     var message by remember { mutableStateOf("") }
     var showSensitive by remember { mutableStateOf(scenario != null) }
@@ -670,12 +674,15 @@ private fun Pairing(scenario: String?, paired: Boolean, onConnected: () -> Unit)
         scope.launch {
             message = try {
                 // The identity is created (once) by this user action.
-                if (store.identity() == null) link = PhoneLink.restore(store.identityCreatingIfNeeded(), null)
-                val code = link.pair(invitation.trim(), "Android phone")
-                message = "Waiting for approval on your Mac. Compare this code: $code."
-                when (val result = link.awaitApproval()) {
+                val candidate = withContext(Dispatchers.IO) {
+                    PhoneLink.restore(store.identityCreatingIfNeeded(), null)
+                }
+                val code = candidate.pair(invitation.trim(), "Android phone")
+                message = "Waiting for approval on your computer. Compare this code: $code."
+                when (val result = candidate.awaitApproval()) {
                     is PairResult.Approved -> {
-                        store.savePairedRecord(link.pairedRecord())
+                        withContext(Dispatchers.IO) { store.savePairedRecord(candidate.pairedRecord()) }
+                        link = candidate
                         NotdotState.link = link
                         NotdotState.orbHue.value = null
                         NotdotState.linked = true

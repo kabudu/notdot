@@ -57,7 +57,9 @@ case "$features" in
   *) rm -f "$out/jniLibs/arm64-v8a/libc++_shared.so" ;;
 esac
 # Host library (same crate and features) for bindings and JVM unit tests.
-CARGO_TARGET_DIR="$root/target/mobile" cargo build -q --locked --lib $features
+# macOS rejects some stripped debug dylibs with a misaligned LINKEDIT
+# string pool. Keep symbols in the host test library only.
+CARGO_TARGET_DIR="$root/target/mobile" cargo rustc -q --locked --lib $features -- -C strip=none
 host=$(ls "$root/target/mobile/debug/libnotdot_mobile_core.dylib" "$root/target/mobile/debug/libnotdot_mobile_core.so" 2>/dev/null | head -1)
 cp "$host" "$out/host/"
 cd "$root"

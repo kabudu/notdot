@@ -118,10 +118,11 @@ pub fn still_valid(
         .iter()
         .find(|app| app.package == verified.package)
         .ok_or(Rejected::App)?;
-    if !verified
-        .signers
-        .iter()
-        .all(|d| app.signers.iter().any(|s| s.as_slice() == d.as_slice()))
+    if verified.signers.is_empty()
+        || !verified
+            .signers
+            .iter()
+            .all(|d| app.signers.iter().any(|s| s.as_slice() == d.as_slice()))
     {
         return Err(Rejected::App);
     }
@@ -410,4 +411,28 @@ pub(crate) fn device_integrity(hw: &BTreeMap<u32, &[u8]>) -> Result<(), Rejected
 /// SHA-256 of a signing certificate, the form `AndroidApp::signers` takes.
 pub fn signer_digest(certificate: &[u8]) -> [u8; 32] {
     Sha256::digest(certificate).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_enrolment_requires_a_signer_even_for_an_allowed_package() {
+        let app = AndroidApp {
+            package: "test".into(),
+            signers: vec![[1; 32]],
+        };
+        let verified = Verified {
+            package: app.package.clone(),
+            level: Level::TrustedEnvironment,
+            signers: vec![],
+            serials: vec![vec![1]],
+            attestation_version: 4,
+        };
+        assert!(matches!(
+            still_valid(&verified, &[app], None, 0),
+            Err(Rejected::App)
+        ));
+    }
 }

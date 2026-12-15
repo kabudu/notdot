@@ -95,6 +95,7 @@ object StepUpKeys {
 
     /** Create a key bound to `challenge`, StrongBox first. Never prompts. */
     fun create(alias: String, challenge: ByteArray) {
+        if (Build.VERSION.SDK_INT < 30) throw MobileException.Unavailable("Sensitive actions need Android 11 or later.")
         try {
             generate(alias, challenge, strongBox = true)
         } catch (_: StrongBoxUnavailableException) {
@@ -166,6 +167,7 @@ object StepUpKeys {
     /** Signs one action after a strong biometric. */
     fun signer(activity: Activity, title: String, subtitle: String): StepUpSigner = object : StepUpSigner {
         override fun sign(request: SignRequest): StepUpSignature {
+            if (Build.VERSION.SDK_INT < 30) throw MobileException.Unavailable("Sensitive actions need Android 11 or later.")
             check(Looper.myLooper() != Looper.getMainLooper()) { "step-up signing blocks; call it off the main thread" }
             val alias = activeAlias(activity)
                 ?: throw MobileException.Unavailable("Set up sensitive actions on this phone first.")
@@ -180,7 +182,7 @@ object StepUpKeys {
                 throw MobileException.Unavailable("This phone's key can't be used. Set up sensitive actions again.")
             }
             val done = CountDownLatch(1)
-            var signed: ByteArray? = null
+            var authenticated: Signature? = null
             var outcome: MobileException? = null
             val cancel = CancellationSignal()
             activity.mainExecutor.execute {
@@ -196,9 +198,7 @@ object StepUpKeys {
                     .authenticate(BiometricPrompt.CryptoObject(signature), cancel, activity.mainExecutor,
                         object : BiometricPrompt.AuthenticationCallback() {
                             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                                signed = runCatching {
-                                    result.cryptoObject.signature?.run { update(request.message); sign() }
-                                }.getOrNull()
+                                authenticated = result.cryptoObject.signature
                                 done.countDown()
                             }
 
@@ -223,6 +223,7 @@ object StepUpKeys {
                 throw MobileException.Expired("Not confirmed in time; nothing changed.")
             }
             outcome?.let { throw it }
+            val signed = runCatching { authenticated?.run { update(request.message); sign() } }.getOrNull()
             return StepUpSignature(signed ?: throw MobileException.Denied("Not confirmed."), null)
         }
     }

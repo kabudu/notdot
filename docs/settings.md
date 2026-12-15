@@ -233,6 +233,10 @@ On macOS, a desktop screenshot needs Screen Recording permission and separate ap
 
 In a desktop build made with `--features phones`, choose **App → Phones**. Connections are off until you turn them on. Choose whose phone you are linking, show a pairing QR code, scan it on the phone and compare the six-digit codes before approving. Each phone uses only its assigned person's notes and memories. Removing the phone closes its connection immediately. Phone controls take effect immediately, separately from the main Save button.
 
+To talk from your phone, select the same profile on the computer and unmute notdot there. A phone request cannot switch profiles or override mute.
+
+On Android, sensitive actions need Android 11 or later and a supported strong biometric. You can still use ordinary features such as notes on Android 10.
+
 **App verification settings** accepts one Android app ID and its signing fingerprint, and one iPhone app ID and team. An empty list allows no sensitive actions. These prototype controls are for testing known builds; they do not fetch or trust an app's identity automatically. The desktop checks the phone's attestation itself. An owner's verified phone can be allowed sensitive actions for 15 minutes, with a separate confirmation and biometric approval on the phone for every erase. Members cannot receive this permission. Erasing assistant memories leaves notes and chat history in place.
 
 Android certificate checks refresh every 12 hours. Failed downloads retry after five minutes, backing off to six hours. A last good list remains usable for at most 48 hours; after that, Android sensitive actions are refused until an online refresh succeeds. Settings shows whether the list is current. Normal note access does not depend on Google's availability.

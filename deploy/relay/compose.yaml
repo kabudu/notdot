@@ -4,9 +4,11 @@ name: notdot-relay-poc
 services:
   relay:
     image: n0computer/iroh-relay:v1.4.1
+    environment:
+      IROH_RELAY_ACCESS_TOKEN: ${NOTDOT_RELAY_TEST_TOKEN:?set a disposable relay test token}
     command: ["--config-path", "/etc/iroh-relay/relay.toml"]
     volumes:
-      - ./relay.toml:/etc/iroh-relay/relay.toml:ro
+      - ./self-hosted.toml:/etc/iroh-relay/relay.toml:ro
     read_only: true
     user: "65534:65534"
     cap_drop: [ALL]

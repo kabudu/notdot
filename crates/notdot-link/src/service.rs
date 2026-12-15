@@ -614,6 +614,36 @@ impl Service {
         state.persist().map_err(LinkError::Io)
     }
 
+    /// Save the cleared grants before making a replacement pairing visible.
+    /// On registry failure keep the old live state and restore its durable copy.
+    pub(crate) fn replace_pairing(
+        &self,
+        device: DeviceId,
+        save: impl FnOnce() -> Result<(), LinkError>,
+    ) -> Result<(), LinkError> {
+        let mut state = self.lock();
+        if state.closed {
+            return Err(LinkError::Io("phone links stopped".into()));
+        }
+        if let Some(store) = &state.store {
+            let mut next = state.snapshot();
+            next.registrations.retain(|r| r.phone != device);
+            next.outcomes.retain(|r| r.device != device);
+            store.save(&next).map_err(LinkError::Io)?;
+        }
+        if let Err(error) = save() {
+            state.persist().map_err(LinkError::Io)?;
+            return Err(error);
+        }
+        state.step_up.forget(device);
+        state.calls.remove(&device);
+        state.corrections.remove(&device);
+        if let Some(mut runs) = state.voice.remove(&device) {
+            runs.cancel_all();
+        }
+        Ok(())
+    }
+
     /// Forget a phone's step-up key, grant and recorded calls.
     pub fn forget_device(&self, device: DeviceId) -> Result<(), LinkError> {
         let mut state = self.lock();
@@ -1839,6 +1869,29 @@ mod tests {
         };
         assert_eq!(result["enrolled"], true);
         assert_eq!(result["granted"], false);
+    }
+
+    #[tokio::test]
+    async fn failed_replacement_keeps_the_existing_phone_grant() {
+        let (service, _) = service();
+        let roots = TestRoots::new(START);
+        service.set_attestation_policy(roots.policy(START));
+        let owner = record(2, "owner", DeviceProfile::Owner);
+        let _key = enrol(&service, &owner, &roots).await;
+        service
+            .grant_sensitive(owner.device, START + 60_000)
+            .unwrap();
+        assert!(
+            service
+                .replace_pairing(owner.device, || Err(LinkError::Io("test".into())))
+                .is_err()
+        );
+        let digest = op_digest(&Op::ResetMemory {});
+        nonce_of(
+            service
+                .call(&owner, RequestId(8), Op::StepUpChallenge { digest }, None)
+                .await,
+        );
     }
 
     #[tokio::test]

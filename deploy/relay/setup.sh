@@ -2,11 +2,16 @@
 set -eu
 
 domain=${1:-}
-mode=${2:-}
-case "$mode" in
-    ''|--existing-proxy) ;;
-    *) printf '%s\n' 'Use --existing-proxy only if your server already handles HTTPS.' >&2; exit 2 ;;
-esac
+shift || exit 2
+mode=
+rotate=false
+for arg in "$@"; do
+    case "$arg" in
+        --existing-proxy) mode=$arg ;;
+        --rotate) rotate=true ;;
+        *) echo 'Use --existing-proxy or --rotate.' >&2; exit 2 ;;
+    esac
+done
 case "$domain" in
     ''|*[!a-zA-Z0-9.-]*|.*|*..*|*.) printf '%s\n' 'Usage: sh deploy/relay/setup.sh relay.example.com' >&2; exit 2 ;;
     *.*) ;;
@@ -44,11 +49,24 @@ if [ "${#token}" -ne 64 ]; then
     exit 1
 fi
 
+if [ "$rotate" = true ]; then
+    umask 077
+    token=$(openssl rand -hex 32)
+    tmp=$(mktemp "$directory/.env.XXXXXX")
+    trap 'rm -f "$tmp"' EXIT
+    printf 'NOTDOT_RELAY_DOMAIN=%s\nNOTDOT_RELAY_TOKEN=%s\n' "$domain" "$token" > "$tmp"
+    mv "$tmp" "$env_file"
+fi
+
 set -- docker compose --env-file "$env_file" -f "$directory/self-hosted.compose.yaml"
 if [ "$mode" = --existing-proxy ]; then
     "$@" -f "$directory/existing-proxy.compose.yaml" up -d relay
 else
     "$@" up -d
+fi
+if [ ! -t 1 ]; then
+    echo 'Relay started. Run setup in an interactive terminal to see your private code.'
+    exit 0
 fi
 printf '\nPaste this private setup code in notdot → Settings → App → Phones.\n'
 printf 'notdot-relay:1:https://%s#%s\n' "$domain" "$token"

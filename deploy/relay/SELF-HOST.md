@@ -18,7 +18,9 @@ sh deploy/relay/setup.sh relay.example.com
 ```
 
 Use your hostname in place of `relay.example.com`. The command starts the
-relay and prints a private setup code. Keep it private. Running the same
+relay and displays a private setup code in an interactive terminal. Redirected
+output omits the code. Keep the server's `deploy/relay/.env` file private.
+Running the same
 command again shows the same code and keeps existing relay access working.
 
 If you already run an HTTPS reverse proxy on this server, add
@@ -39,9 +41,14 @@ header. The relay listens on loopback and your proxy handles HTTPS.
 4. Leave notdot running on the computer. Try **Tap to talk** on your phone with
    Wi-Fi off to check that mobile data works.
 
+notdot saves the code in your computer's key store. Older versions stored it
+in the phone settings file. The app moves it on startup when the key store
+is available. If the key store is locked, unlock it and restart notdot.
+
 Phones already linked before relay setup need to scan a fresh code. Changing
 the relay address or code also requires pairing again. If someone gets the
-setup code, replace the token on the server, restart the relay, then use the new
+setup code, rerun the setup command with `--rotate` to replace the token
+and restart the relay. Use the new
 setup code on the computer and pair your phones again.
 
 To stop using the relay, choose **Remove relay** in desktop Settings. To stop

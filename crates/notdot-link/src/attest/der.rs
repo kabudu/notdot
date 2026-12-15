@@ -287,12 +287,15 @@ fn time(tlv: Tlv<'_>) -> Result<i64, Rejected> {
     let field = |i: usize| digits(&rest[i..i + 2]);
     let (month, day, hour, minute, second) =
         (field(0)?, field(2)?, field(4)?, field(6)?, field(8)?);
-    if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
-        || hour > 23
-        || minute > 59
-        || second > 59
-    {
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1..=12 => 31,
+        _ => return Err(bad),
+    };
+    if !(1..=days).contains(&day) || hour > 23 || minute > 59 || second > 59 {
         return Err(bad);
     }
     Ok((days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60 + second) * 1000)
@@ -416,7 +419,7 @@ impl<'a> Certificate<'a> {
 
     /// Whether this certificate may issue others: basicConstraints cA is
     /// true and, if keyUsage is present, keyCertSign is set.
-    pub fn is_ca(&self) -> Result<bool, Rejected> {
+    fn is_ca(&self, below: u64) -> Result<bool, Rejected> {
         let Some(bc) = self.extension(oids::BASIC_CONSTRAINTS) else {
             return Ok(false);
         };
@@ -425,7 +428,13 @@ impl<'a> Certificate<'a> {
             Some(tlv) if tlv.is(BOOLEAN) => boolean(fields.take(BOOLEAN)?)?,
             _ => false,
         };
-        if !ca {
+        let limit = if fields.peek().is_some() {
+            Some(uint(fields.take(INTEGER)?)?)
+        } else {
+            None
+        };
+        fields.finish()?;
+        if !ca || limit.is_some_and(|max| below > max) {
             return Ok(false);
         }
         if let Some(ku) = self.extension(oids::KEY_USAGE) {
@@ -509,7 +518,8 @@ pub fn verify_chain<'a>(
         return Err(Rejected::UntrustedRoot);
     }
     root.signed_by(root)?;
-    for pair in parsed.windows(2) {
+    let mut below = 0;
+    for (index, pair) in parsed.windows(2).enumerate() {
         let (cert, issuer) = (&pair[0], &pair[1]);
         if now_ms + SKEW_MS < cert.not_before_ms || now_ms - SKEW_MS > cert.not_after_ms {
             return Err(Rejected::Expired);
@@ -517,7 +527,11 @@ pub fn verify_chain<'a>(
         if cert.issuer != issuer.subject {
             return Err(Rejected::Chain("issuer name mismatch"));
         }
-        if !issuer.is_ca()? {
+        // Count non-self-issued intermediates only, excluding the end entity.
+        if index != 0 && cert.subject != cert.issuer {
+            below += 1;
+        }
+        if !issuer.is_ca(below)? {
             return Err(Rejected::Chain("issuer is not a CA"));
         }
         cert.signed_by(issuer)?;
@@ -568,6 +582,19 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_path_limit_allows_a_leaf_but_no_intermediate() {
+        let root = pem(include_str!("roots/google_ec_root.pem")).unwrap();
+        let mut cert = Certificate::parse(&root).unwrap();
+        cert.extensions = vec![Extension {
+            oid: oids::BASIC_CONSTRAINTS,
+            critical: true,
+            value: &[SEQUENCE, 6, BOOLEAN, 1, 0xff, INTEGER, 1, 0],
+        }];
+        assert!(cert.is_ca(0).unwrap());
+        assert!(!cert.is_ca(1).unwrap());
+    }
+
+    #[test]
     fn times_convert_to_unix_milliseconds() {
         let utc = |s: &str| {
             let mut bytes = vec![UTC_TIME, s.len() as u8];
@@ -577,6 +604,9 @@ mod tests {
         assert_eq!(utc("700101000000Z").unwrap(), 0);
         assert_eq!(utc("491231235959Z").unwrap(), 2_524_607_999_000);
         assert!(utc("701301000000Z").is_err());
+        assert!(utc("230229000000Z").is_err());
+        assert!(utc("240229000000Z").is_ok());
+        assert!(utc("240431000000Z").is_err());
         assert!(utc("700101000000+").is_err());
         // Non-ASCII bytes are refused, never sliced through.
         assert!(utc("1\u{e9}010100000Z").is_err());

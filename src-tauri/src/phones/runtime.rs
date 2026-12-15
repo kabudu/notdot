@@ -22,12 +22,13 @@ use tokio::sync::{Mutex, watch};
 pub struct Phones {
     dir: PathBuf,
     settings_file: Result<JsonFile, String>,
-    relay_file: Result<JsonFile, String>,
+    relay_file: Result<Arc<JsonFile>, String>,
     inner: Mutex<Inner>,
     refresh_gate: Mutex<()>,
     transitions: Mutex<()>,
 }
 struct Inner {
+    relay_key: Option<uuid::Uuid>,
     settings: PhoneSettings,
     relay: Option<RelayAccess>,
     desktop: Option<Desktop>,
@@ -93,6 +94,98 @@ fn relay_setup(code: &str) -> Result<RelayAccess, String> {
         url: url.to_string(),
         token,
     })
+}
+
+// The file contains only an opaque reference. Bind the URL and token
+// together in the OS store so an edited URL cannot redirect the token.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum SavedRelay {
+    Key { key: uuid::Uuid },
+    Legacy(RelayAccess),
+}
+
+#[cfg(not(test))]
+fn relay_secret(
+    dir: &Path,
+    id: uuid::Uuid,
+    write: Option<&RelayAccess>,
+    remove: bool,
+) -> Result<Option<RelayAccess>, String> {
+    let _guard = crate::credentials::OPERATIONS
+        .lock()
+        .map_err(|_| "Credential store is busy")?;
+    #[cfg(target_os = "macos")]
+    let _silent = crate::credentials::non_interactive_keychain()?;
+    let account = hex(ring::digest::digest(
+        &ring::digest::SHA256,
+        format!("{}:{id}", dir.display()).as_bytes(),
+    )
+    .as_ref());
+    let failure =
+        "Couldn’t access the saved relay code. Unlock your computer’s key store and reconnect.";
+    let entry = keyring::Entry::new("dev.notdot.phone-relay", &account).map_err(|_| failure)?;
+    if remove {
+        entry.delete_credential().map_err(|_| failure)?;
+        return Ok(None);
+    }
+    if let Some(value) = write {
+        let encoded = zeroize::Zeroizing::new(serde_json::to_string(value).map_err(|_| failure)?);
+        entry.set_password(&encoded).map_err(|_| failure)?;
+        return Ok(None);
+    }
+    let raw = zeroize::Zeroizing::new(entry.get_password().map_err(|_| failure)?);
+    serde_json::from_str::<RelayAccess>(&raw)
+        .map(Some)
+        .map_err(|_| failure.into())
+}
+
+#[cfg(test)]
+fn relay_secret(
+    dir: &Path,
+    id: uuid::Uuid,
+    write: Option<&RelayAccess>,
+    remove: bool,
+) -> Result<Option<RelayAccess>, String> {
+    use std::sync::{LazyLock, Mutex};
+    type Entries = BTreeMap<(PathBuf, uuid::Uuid), RelayAccess>;
+    static STORE: LazyLock<Mutex<Entries>> = LazyLock::new(Default::default);
+    let mut store = STORE.lock().unwrap();
+    let key = (dir.to_owned(), id);
+    if remove {
+        store.remove(&key);
+        return Ok(None);
+    }
+    if let Some(value) = write {
+        store.insert(key, value.clone());
+        return Ok(None);
+    }
+    store
+        .get(&key)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| "Missing relay code".into())
+}
+
+fn persist_relay(
+    dir: &Path,
+    file: &JsonFile,
+    value: Option<&RelayAccess>,
+) -> Result<Option<uuid::Uuid>, String> {
+    let id = value.map(|_| uuid::Uuid::new_v4());
+    if let Some(key) = id {
+        relay_secret(dir, key, value, false)?;
+    }
+    if file.save(&id.map(|key| SavedRelay::Key { key })).is_err() {
+        if let Some(key) = id {
+            let _ = relay_secret(dir, key, None, true);
+        }
+        return Err(
+            "Couldn't save the relay. Check that notdot can write its settings and try again."
+                .into(),
+        );
+    }
+    Ok(id)
 }
 
 fn personal_network(access: &RelayAccess) -> Result<NetConfig, String> {
@@ -167,10 +260,26 @@ impl Phones {
             }
         };
         let cached = status_list::load_cached(&dir);
-        let (relay_file, relay) = match JsonFile::open::<Option<RelayAccess>>(&dir, "relay.json") {
-            Ok((file, persisted)) => (Ok(file), persisted.flatten()),
-            Err(_) => (Err("Couldn't read your saved relay settings. Update notdot or restore the settings file before changing the relay.".into()), None),
-        };
+        let (relay_file, relay_key, relay) =
+            match JsonFile::open::<Option<SavedRelay>>(&dir, "relay.json") {
+                Ok((file, persisted)) => match persisted.flatten() {
+                    Some(SavedRelay::Key { key }) => (Ok(file), Some(key), None),
+                    Some(SavedRelay::Legacy(value)) => {
+                        // A locked key store must not block desktop startup or
+                        // destroy an existing code. Retry migration on next launch.
+                        let key = persist_relay(&dir, &file, Some(&value)).ok().flatten();
+                        (Ok(file), key, Some(value))
+                    }
+                    None => (Ok(file), None, None),
+                },
+                Err(_) => (
+                    Err("Couldn't read your saved relay settings. Restore the settings file before changing the relay.".into()),
+                    None, None,
+                ),
+            };
+        let relay = relay.or_else(|| {
+            relay_key.and_then(|id| relay_secret(&dir, id, None, false).ok().flatten())
+        });
         let mut list_state = status_list::ListState::default();
         if let Some((_, fetched)) = &cached {
             list_state.restore(*fetched);
@@ -178,11 +287,12 @@ impl Phones {
         Ok(Self {
             dir,
             settings_file,
-            relay_file,
+            relay_file: relay_file.map(Arc::new),
             refresh_gate: Mutex::new(()),
             transitions: Mutex::new(()),
             inner: Mutex::new(Inner {
                 settings,
+                relay_key,
                 relay,
                 desktop: None,
                 list: cached.map(|(list, _)| list),
@@ -245,6 +355,14 @@ impl Phones {
         };
         let weak = Arc::downgrade(state);
         let epochs = weak.clone();
+        if inner.relay.is_none()
+            && let Some(id) = inner.relay_key
+        {
+            let dir = self.dir.clone();
+            inner.relay = tokio::task::spawn_blocking(move || relay_secret(&dir, id, None, false))
+                .await
+                .map_err(|e| e.to_string())??;
+        }
         let network = match &inner.relay {
             Some(access) => personal_network(access)?,
             None => phone_network(phone_test_relay().as_deref())?,
@@ -331,11 +449,23 @@ impl Phones {
         let _transition = self.transitions.lock().await;
         let enabled = {
             let mut inner = self.inner.lock().await;
-            if inner.relay == relay {
+            if inner.relay == relay && inner.relay_key.is_some() == relay.is_some() {
                 return Ok(());
             }
-            self.relay_file.as_ref().map_err(Clone::clone)?
-                .save(&relay).map_err(|_| "Couldn't save the relay. Check that notdot can write its settings and try again.")?;
+            let dir = self.dir.clone();
+            let file = self.relay_file.clone()?;
+            let old = inner.relay_key;
+            let value = relay.clone();
+            let next = tokio::task::spawn_blocking(move || {
+                let key = persist_relay(&dir, &file, value.as_ref())?;
+                if let Some(old) = old {
+                    let _ = relay_secret(&dir, old, None, true);
+                }
+                Ok::<_, String>(key)
+            })
+            .await
+            .map_err(|_| "Couldn't save your relay code. Try again.")??;
+            inner.relay_key = next;
             inner.relay = relay;
             inner.settings.enabled
         };
@@ -815,16 +945,30 @@ impl Backend for AppBackend {
                     let valid = || {
                         state.speakers.validate(&identity).is_ok() && state.context().id == profile
                     };
-                    if !valid() || settings.microphone_muted {
-                        return Err(OpError::Forbidden);
+                    if !valid() {
+                        return Err(unavailable(
+                            "Switch to your profile on the computer and try again.",
+                        ));
+                    }
+                    if settings.microphone_muted {
+                        return Err(unavailable(
+                            "Voice is muted on your computer. Unmute notdot there and try again.",
+                        ));
                     }
                     let _permit = state.voice_gate.try_acquire().map_err(|_| OpError::Busy)?;
                     let generation = state.quota.generation();
                     let backend = crate::recognition_backend_for_settings(&state, &settings)
                         .await
                         .map_err(unavailable)?;
-                    if !valid() || state.snapshot.lock().await.settings.microphone_muted {
-                        return Err(OpError::Forbidden);
+                    if !valid() {
+                        return Err(unavailable(
+                            "Switch to your profile on the computer and try again.",
+                        ));
+                    }
+                    if state.snapshot.lock().await.settings.microphone_muted {
+                        return Err(unavailable(
+                            "Voice is muted on your computer. Unmute notdot there and try again.",
+                        ));
                     }
                     state.wake.pause_all();
                     let result = crate::transcription::recognise_phone_stream(
@@ -944,6 +1088,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn migrates_a_legacy_relay_without_losing_the_code() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("phone-link");
+        notdot_link::store::private_dir(&path).unwrap();
+        let token = "bd".repeat(32);
+        let relay = relay_setup(&format!(
+            "notdot-relay:1:https://relay.example.test#{token}"
+        ))
+        .unwrap();
+        let (file, _) = JsonFile::open::<Option<RelayAccess>>(&path, "relay.json").unwrap();
+        file.save(&Some(&relay)).unwrap();
+        for _ in 0..2 {
+            let phones = Phones::open(dir.path()).unwrap();
+            assert!(phones.inner.lock().await.relay.as_ref() == Some(&relay));
+            assert!(
+                !std::fs::read_to_string(path.join("relay.json"))
+                    .unwrap()
+                    .contains(&token)
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn owner_relay_settings_are_private_and_survive_restart() {
         let dir = tempfile::tempdir().unwrap();
         let state = crate::test_support::state(dir.path());
@@ -959,6 +1126,8 @@ mod tests {
             assert!(relay_setup(&invalid).is_err());
         }
         state.phones.set_relay(&state, Some(code)).await.unwrap();
+        let file = std::fs::read_to_string(dir.path().join("phone-link/relay.json")).unwrap();
+        assert!(!file.contains(&token));
         let restored = Phones::open(dir.path()).unwrap();
         let status = restored.status(&state).await;
         assert_eq!(status["relay_url"], "https://relay.example.test/");

@@ -432,17 +432,22 @@ impl Desktop {
     /// Owner approves after comparing codes. Saved before it takes effect.
     pub fn approve(&self, pending: &PendingApproval) -> Result<DeviceRecord, LinkError> {
         let now = now_ms(&self.state.clock);
-        // A new pairing starts without a step-up key, grant or recorded
-        // calls: forget them before the new record exists, so the two never
-        // coexist.
-        self.state.service.forget_device(pending.device)?;
         let record = {
             let mut desk = self.state.desk.lock().expect("desk lock");
             let mut registry = self.state.registry.lock().expect("registry lock");
+            if !desk.pending().any(|entry| entry == pending) {
+                return Err(LinkError::OfferUnavailable);
+            }
             let previous = registry.get(&pending.device).cloned();
             let was_revoked = registry.authorize(pending.device, |_| None) == Err(Refusal::Revoked);
             let record = desk.approve(&pending.offer, &mut registry, now)?;
-            if let Err(error) = self.state.save_registry(&registry) {
+            // The registry lock prevents authorisation during replacement.
+            // Never discard the prior grant for an invalid or expired offer.
+            if let Err(error) = self
+                .state
+                .service
+                .replace_pairing(record.device, || self.state.save_registry(&registry))
+            {
                 // Not saved, so not paired.
                 registry.remove(&pending.device);
                 if let Some(previous) = previous {
@@ -893,6 +898,7 @@ async fn serve_live_upload(
         } else {
             state.service.prepare_voice(record, id, receiver)
         };
+        let mut complete_feed = true;
         let limit = crate::voice::MAX_INTERRUPT_BYTES * 4;
         let upload = async {
             let mut pcm = Vec::new();
@@ -906,7 +912,9 @@ async fn serve_live_upload(
                         && (!interruption || pcm.len() + chunk.len() <= limit) =>
                     {
                         pcm.extend_from_slice(&chunk);
-                        let _ = chunks.send(chunk).await;
+                        // A slow recogniser must not stall the encrypted upload.
+                        // Never use a partial transcript after losing a chunk.
+                        complete_feed = complete_feed && feed_recogniser(&chunks, chunk);
                     }
                     Ok(Some(ClientFrame::FinishVoice {
                         id: finish_id,
@@ -963,7 +971,9 @@ async fn serve_live_upload(
         };
         // EOF tells the recogniser to finalise only after the seal is verified.
         drop(chunks);
-        if let Some(result) = early_result {
+        if !complete_feed {
+            preparation = Box::pin(std::future::ready(None));
+        } else if let Some(result) = early_result {
             preparation = Box::pin(std::future::ready(result));
         }
         let record = state
@@ -1021,6 +1031,10 @@ async fn serve_live_upload(
     {
         let _ = send.finish();
     }
+}
+
+fn feed_recogniser(chunks: &tokio::sync::mpsc::Sender<Vec<u8>>, chunk: Vec<u8>) -> bool {
+    chunks.try_send(chunk).is_ok()
 }
 
 fn valid_upload_chunk(chunk: &[u8], previous_bytes: usize) -> bool {
@@ -1475,6 +1489,16 @@ impl Link {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn a_stalled_recogniser_falls_back_instead_of_waiting_for_capacity() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        assert!(feed_recogniser(&sender, vec![1, 2]));
+        assert!(!feed_recogniser(&sender, vec![3, 4]));
+        assert_eq!(receiver.try_recv().unwrap(), vec![1, 2]);
+        drop(receiver);
+        assert!(!feed_recogniser(&sender, vec![5, 6]));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_closed_desktop_reuses_the_address_port_immediately() {
