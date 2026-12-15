@@ -223,7 +223,15 @@ fn validate_package_url(
     Ok(())
 }
 #[tauri::command]
-pub async fn defer_update(updates: State<'_, Arc<Updates>>) -> Result<(), String> {
+pub async fn defer_update(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    updates: State<'_, Arc<Updates>>,
+) -> Result<(), String> {
+    state.owner_panel(&window)?;
+    defer(&updates)
+}
+fn defer(updates: &Updates) -> Result<(), String> {
     let _guard = updates
         .operation
         .try_lock()
@@ -241,6 +249,9 @@ pub async fn announce_update(
     state: State<'_, Arc<AppState>>,
     updates: State<'_, Arc<Updates>>,
 ) -> Result<String, String> {
+    if state.context().id != state.profiles.owner().id {
+        return Err("Switch to the owner before updating.".into());
+    }
     if state.wake.status().phase == "capturing" {
         return Err("Wait for the current voice request".into());
     }
@@ -267,12 +278,18 @@ pub async fn announce_update(
 }
 #[tauri::command]
 pub async fn answer_update(
+    capture_token: Option<String>,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     updates: State<'_, Arc<Updates>>,
     text: String,
     version: String,
 ) -> Result<bool, String> {
+    let identity = crate::profile_access::check_capture(&state, capture_token.as_deref())?;
+    if crate::profile_access::member(&identity) {
+        return Err("Only the owner can approve updates.".into());
+    }
+    state.require_owner_voice()?;
     let authorized = {
         let mut i = updates.lock_state();
         let consent = i.consent.take();
@@ -289,17 +306,19 @@ pub async fn answer_update(
             Ok(true)
         }
         Answer::Later | Answer::Unknown => {
-            defer_update(updates).await?;
+            defer(&updates)?;
             Ok(false)
         }
     }
 }
 #[tauri::command]
 pub async fn install_update(
+    window: tauri::WebviewWindow,
     app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     updates: State<'_, Arc<Updates>>,
 ) -> Result<(), String> {
+    state.owner_panel(&window)?;
     install(&app, &state, &updates).await
 }
 async fn install(
@@ -366,7 +385,7 @@ async fn install(
         if bytes.len() as u64 > MAX_DOWNLOAD { return Err("Update exceeds the download budget".into()); }
         { let mut i = updates.lock_state(); i.status.phase = "installing".into(); i.status.message = "Installing update and restarting…".into(); }
         // Close our only writer before replacing files. The desktop viewer is independent.
-        for context in state.profiles.all()? { if let Some(bridge) = context.bridge.lock().await.take() { bridge.shutdown().await; } }
+        state.shutdown_profiles().await;
         let result = tokio::task::spawn_blocking(move || update.install(bytes)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string());
         result?;
         app.restart();

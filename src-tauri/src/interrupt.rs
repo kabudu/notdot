@@ -60,6 +60,8 @@ struct Session {
 #[derive(Default)]
 struct Utterance {
     audio: zeroize::Zeroizing<Vec<f32>>,
+    // A single 100 ms detection can be a transient after playback starts.
+    candidate: bool,
     speaking: bool,
     quiet: usize,
     /// Samples classified as speech so far.
@@ -78,8 +80,11 @@ impl Utterance {
         if self.complete {
             return false;
         }
-        let onset = speech && !self.speaking;
-        self.speaking |= speech;
+        // Require consecutive detections before stopping playback. Keep the
+        // first packet in pre-roll so even a short "Stop" is sent in full.
+        let onset = speech && self.candidate && !self.speaking;
+        self.candidate = speech;
+        self.speaking |= onset;
         self.audio.extend_from_slice(samples);
         if !self.speaking {
             let excess = self.audio.len().saturating_sub(8_000);
@@ -512,6 +517,18 @@ pub async fn interrupt_collect(
         .interrupt
         .take_trigger(&session, &token)
         .ok_or("Interruption expired")?;
+    let generation = state.quota.generation();
+    let provider = state
+        .snapshot
+        .lock()
+        .await
+        .settings
+        .transcription_id()
+        .to_string();
+    let (mut feed, recognition) =
+        crate::transcription::interruption(state.inner().clone(), token.clone());
+    tokio::pin!(recognition);
+    let mut early_failure = None;
     let started = Instant::now();
     let audio = loop {
         if refusal(&state).await.is_some()
@@ -534,6 +551,7 @@ pub async fn interrupt_collect(
             if capture.last_audio.elapsed() > IDLE_LIMIT {
                 return Err("Microphone stopped".into());
             }
+            feed.push(&capture.utterance.audio, capture.utterance.complete)?;
             if capture.utterance.complete {
                 Some(std::mem::take(&mut capture.utterance.audio))
             } else {
@@ -546,7 +564,15 @@ pub async fn interrupt_collect(
         if started.elapsed() > Duration::from_secs(14) {
             return Err("Interruption timed out".into());
         }
-        tokio::time::sleep(Duration::from_millis(20)).await;
+        // Poll the same recognition future throughout. Dropping this command
+        // cancels the stream, including when the reply owner changes.
+        tokio::select! {
+            result = &mut recognition => {
+                early_failure = Some(result.err().ok_or("Unexpected early transcript")?);
+                break zeroize::Zeroizing::new(Vec::new());
+            }
+            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+        }
     };
     let continuity = if state.speakers.needs_identification() {
         Some((
@@ -561,16 +587,13 @@ pub async fn interrupt_collect(
     } else {
         None
     };
-    let generation = state.quota.generation();
-    let provider = state
-        .snapshot
-        .lock()
-        .await
-        .settings
-        .transcription_id()
-        .to_string();
-    let heard =
-        crate::transcription::interruption(state.inner().clone(), token.clone(), &audio).await;
+    let heard = if let Some(error) = early_failure {
+        Err(error)
+    } else {
+        tokio::time::timeout(Duration::from_secs(15), recognition)
+            .await
+            .map_err(|_| "Interruption recognition timed out")?
+    };
     let heard = match heard {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))
@@ -720,10 +743,14 @@ mod tests {
             8000,
             "idle audio is only a half-second pre-roll"
         );
+        assert!(!capture.push(&[0.3; 1600], true), "ignore one transient");
+        assert!(!capture.push(&[0.; 1600], false));
+        assert!(!capture.push(&[0.1; 1600], true), "start a new candidate");
         assert!(
             capture.push(&[0.2; 1600], true),
-            "speech starts without a wake phrase"
+            "sustained speech pauses playback"
         );
+        assert!(capture.audio.contains(&0.1), "retain the first syllable");
         assert!(
             !capture.push(&[0.2; 1600], true),
             "only one onset per utterance"
@@ -786,8 +813,9 @@ mod tests {
             .map(|s| f32::from(s.unwrap()) / 32768.)
             .collect();
         let mut heard = false;
+        let mut capture = super::Utterance::default();
         for chunk in pcm.chunks((rate / 10) as usize) {
-            heard |= gate.accept(chunk, rate).unwrap();
+            heard |= capture.push(chunk, gate.accept(chunk, rate).unwrap());
         }
         assert!(
             heard,

@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+- Change a running Codex task by voice without naming the chat. Hear the change before confirming it.
+- Voice interruptions now stream as you speak. notdot waits for your full request before acting.
+
 ## [0.8.2] - 2026-11-22
 
 Ask your own notdot companion to look up current information, work in a separate browser or use approved Mac apps.

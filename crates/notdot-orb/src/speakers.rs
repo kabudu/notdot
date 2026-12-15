@@ -313,6 +313,9 @@ async fn refresh() -> Result<(), String> {
     let recovery = v["recovery_required"].as_bool() == Some(true);
     let health = v["health"]["state"].as_str().unwrap_or("idle");
     hidden("speaker-recover", !recovery);
+    let leftovers = v["leftovers"].as_array().cloned().unwrap_or_default();
+    hidden("speaker-cleanup", leftovers.is_empty());
+    let _ = element("speaker-cleanup").set_attribute("data-folders", &json!(leftovers).to_string());
     hidden(
         "speaker-reset-voices",
         recovery
@@ -672,6 +675,22 @@ pub(crate) fn install() -> Result<(), JsValue> {
             )
         },
     );
+    on(element("speaker-cleanup").unchecked_ref(), "click", |_| {
+        let ids = element("speaker-cleanup")
+            .get_attribute("data-folders")
+            .unwrap_or_default();
+        if let Ok(profiles) = serde_json::from_str::<Vec<String>>(&ids) {
+            confirm_named(
+                "speaker_cleanup",
+                json!({"profiles":profiles}),
+                &format!(
+                    "Permanently delete {} leftover profile folder(s) from this computer? This removes old members’ local memories and notes. Current profiles and Codex chats are kept.",
+                    profiles.len()
+                ),
+                "DELETE",
+            );
+        }
+    });
     on(element("speaker-recover").unchecked_ref(), "click", |_| {
         let name = OWNER_NAME.with(|n| n.borrow().clone());
         confirm(

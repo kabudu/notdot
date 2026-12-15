@@ -25,16 +25,57 @@ use web_sys::{
     HtmlInputElement,
 };
 #[wasm_bindgen(inline_js = r#"
+// Numeric media diagnostics only. Never attach a Web Audio node to the
+// output: doing so changes WebKit's playback path. No samples or URLs.
+const clocks = new WeakMap();
+let playback = {clips:0, waits:0, stalls:0, pauses:0, errors:0, maxLagMs:0, maxGapMs:0};
+export function watchClip(audio) {
+    playback.clips++;
+    if (clocks.has(audio)) return;
+    const state = {last:null, ended:null};
+    clocks.set(audio, state);
+    const reset = () => { state.last = null; };
+    audio.addEventListener('playing', () => {
+        const now = performance.now();
+        if (state.ended !== null && now - state.ended < 2000)
+            playback.maxGapMs = Math.max(playback.maxGapMs, Math.round(now - state.ended));
+        state.ended = null;
+        state.last = [now, audio.currentTime];
+    });
+    audio.addEventListener('timeupdate', () => {
+        if (!state.last || audio.paused || audio.seeking) return;
+        const now = performance.now();
+        const lag = now - state.last[0] - (audio.currentTime - state.last[1])*1000;
+        if (Number.isFinite(lag) && lag > 80)
+            playback.maxLagMs = Math.max(playback.maxLagMs, Math.round(lag));
+        state.last = [now, audio.currentTime];
+    });
+    audio.addEventListener('waiting', () => { if (state.last) playback.waits++; reset(); });
+    audio.addEventListener('stalled', () => { playback.stalls++; });
+    audio.addEventListener('error', () => { playback.errors++; reset(); });
+    audio.addEventListener('pause', () => { if (!audio.ended && state.last) playback.pauses++; reset(); });
+    audio.addEventListener('ended', () => { state.ended = performance.now(); reset(); });
+    audio.addEventListener('emptied', reset);
+}
+export function playbackStats() { return {...playback}; }
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
 export function installOrbControls(){
 const orb=document.getElementById('orb');
+const closeOutside=e=>{
+ const popup=document.getElementById('voice-popup'),toggle=document.getElementById('voice-toggle');
+ if(popup&&!popup.hidden&&toggle&&!popup.contains(e.target)&&!toggle.contains(e.target)){
+   popup.hidden=true;toggle.setAttribute('aria-expanded','false');
+ }
+};
+document.addEventListener('focusin',closeOutside);
+document.addEventListener('pointerdown',closeOutside);
 const notify=()=>window.__TAURI__.event.emitTo('orb-input','orb-visual-state',{
-    mode:orb.dataset.state||'idle',help:orb.title,status:document.getElementById('orb-status')?.textContent||'',pressed:orb.getAttribute('aria-pressed')
+    mode:orb.dataset.state||'idle',label:orb.getAttribute('aria-label'),help:orb.title,status:document.getElementById('orb-status')?.textContent||'',pressed:orb.getAttribute('aria-pressed')
 }).catch(()=>{});
 new MutationObserver(notify).observe(document.getElementById('orb-status'),{childList:true,characterData:true,subtree:true});
-new MutationObserver(notify).observe(orb,{attributes:true,attributeFilter:['data-state','title','aria-pressed']});
+new MutationObserver(notify).observe(orb,{attributes:true,attributeFilter:['data-state','title','aria-pressed','aria-label']});
 return window.__TAURI__.event.listen('orb-control',e=>{
     const c=document.getElementById('orb'),p=e.payload;
     if(!c||!p||typeof p!=='object')return;
@@ -45,6 +86,7 @@ return window.__TAURI__.event.listen('orb-control',e=>{
         c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:1,clientY:1,button:0}));
     }else if(p.action==='settings')c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
     else if(p.action==='key'){c.focus();c.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:p.key,metaKey:p.meta,ctrlKey:p.ctrl,repeat:p.repeat}));}
+    else if(p.action==='focus')c.focus();
     else if(p.action==='blur')c.blur();
 })}
 let resizeQueue=Promise.resolve();
@@ -74,6 +116,10 @@ async function resizeWindow(w,h){
 }
 "#)]
 extern "C" {
+    #[wasm_bindgen(js_name=watchClip)]
+    fn watch_clip(audio: &web_sys::HtmlAudioElement);
+    #[wasm_bindgen(js_name=playbackStats)]
+    fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
     fn listen_capture(f: &js_sys::Function) -> js_sys::Promise;
@@ -472,7 +518,7 @@ fn usage_time(value: &Value) -> String {
         .as_f64()
         .map(|t| {
             js_sys::Date::new(&JsValue::from_f64(t * 1000.))
-                .to_locale_string("en-GB", &JsValue::UNDEFINED)
+                .to_locale_string("default", &JsValue::UNDEFINED)
                 .as_string()
                 .unwrap_or_default()
         })
@@ -898,7 +944,6 @@ async fn say_refusal(view: Shared, line: String, generation: u64) -> Result<(), 
 }
 fn close_intelligence_picker() {
     let _ = element("intelligence-section").remove_attribute("open");
-    let _ = element("intelligence-toggle").set_attribute("aria-expanded", "false");
 }
 fn effort_label(value: &str) -> String {
     let mut label = match value {
@@ -1752,10 +1797,31 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             synthesize_sentence(view.clone(), (generation, stream), seq, text, context);
         }
         if let Some((url, sentence)) = next {
+            let first_sentence = view.borrow().speech_started.is_none();
+            if first_sentence {
+                interruption::prepare_reply(&view).await;
+                if view.borrow().generation != generation {
+                    let _ = web_sys::Url::revoke_object_url(&url);
+                    return Ok(());
+                }
+            }
             {
                 let mut v = view.borrow_mut();
                 v.playing_text = sentence;
                 v.speech_started = Some(generation);
+            }
+            // Give echo cancellation a bounded head start before the first
+            // sample. Never wait on a device or permission prompt indefinitely.
+            interruption::sync(&view);
+            for _ in 0..25 {
+                if !first_sentence || !view.borrow().interrupt_starting {
+                    break;
+                }
+                speech_delay(10).await?;
+            }
+            if view.borrow().generation != generation {
+                let _ = web_sys::Url::revoke_object_url(&url);
+                return Ok(());
             }
             start_clip(&view, url).await?;
             // Native synthesis already paused wake listening; this keeps the
@@ -1841,6 +1907,7 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
         view.borrow_mut().audio_ended = Some(ended);
     }
     view.borrow_mut().meter.clear_playback();
+    watch_clip(&audio);
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
@@ -1903,10 +1970,22 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         if view.borrow().generation != generation {
             return Ok(());
         }
-        view.borrow_mut().confirmation_listening = None;
-        let answer = result
-            .as_string()
-            .ok_or("Confirmation returned no answer")?;
+        let (answer, retry) = if let Some(answer) = result.as_string() {
+            view.borrow_mut().confirmation_listening = None;
+            (answer, false)
+        } else if id.starts_with("session-") {
+            let response: Value =
+                serde_wasm_bindgen::from_value(result).map_err(|e| e.to_string())?;
+            (
+                response["retry"]
+                    .as_str()
+                    .ok_or("Missing confirmation question")?
+                    .to_owned(),
+                true,
+            )
+        } else {
+            return Err("Confirmation returned no answer".into());
+        };
         let audio = call("speak", json!({"text":answer})).await?;
         if view.borrow().generation != generation {
             return Ok(());
@@ -1916,13 +1995,38 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         if let Some(audio) = playback {
             wait_for_audio(&view, generation, &audio).await?;
         }
+        if view.borrow().generation != generation {
+            return Ok(());
+        }
+        if retry {
+            {
+                let mut v = view.borrow_mut();
+                v.local_phase = None;
+                v.consent_heard_voice = false;
+                v.consent_silence = None;
+            }
+            let result = Box::pin(voice(view.clone())).await;
+            if let Err(error) = result {
+                let same = view.borrow().confirmation_listening.as_deref() == Some(&id);
+                if same {
+                    stop_audio(&view);
+                    message(error);
+                    open_panel(&view);
+                }
+            }
+            return Ok(());
+        }
         view.borrow_mut().local_phase = None;
         return Ok(());
     }
     let confirmation = view.borrow_mut().update_listening.take();
     if let Some(version) = confirmation {
         view.borrow_mut().local_phase = None;
-        call("answer_update", json!({"text":text,"version":version})).await?;
+        call(
+            "answer_update",
+            json!({"text":text,"version":version,"captureToken":capture_token}),
+        )
+        .await?;
         return Ok(());
     }
     if view.borrow().conversation.listening() && conversation::is_goodbye(&text) {
@@ -1944,6 +2048,12 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
     }
     {
         let mut v = view.borrow_mut();
+        // A local task correction goes straight to the existing read-back
+        // and approval flow. There is no companion reply to synthesise.
+        if turn.starts_with("session-") {
+            v.local_phase = None;
+            return Ok(());
+        }
         v.voice_pending = true;
         v.reply_turn = turn;
         v.speech_queue = speech_queue::SpeechQueue::default();
@@ -2809,8 +2919,7 @@ pub fn start() -> Result<(), JsValue> {
     });
     on(element("intelligence-section").as_ref(), "toggle", |_| {
         let open = element("intelligence-section").has_attribute("open");
-        let _ = element("intelligence-toggle")
-            .set_attribute("aria-expanded", if open { "true" } else { "false" });
+
         // Settings search opens matching disclosures programmatically. Keep
         // the caret in that search rather than stealing the remaining input.
         if open && input("settings-search").value().trim().is_empty() {
@@ -3384,7 +3493,7 @@ pub fn start() -> Result<(), JsValue> {
                             if let Err(e) = wake_request(companion.clone(), id, generation).await
                                 && companion.borrow().generation == generation
                             {
-                                companion.borrow_mut().local_phase = None;
+                                stop_audio(&companion);
                                 message(e);
                                 open_panel(&companion);
                             }
@@ -3625,6 +3734,11 @@ pub fn start() -> Result<(), JsValue> {
                         let generation = companion.borrow().generation;
                         {
                             let mut v = companion.borrow_mut();
+                            // Once a proposal owns cancellation, starting its
+                            // answer capture must not stop the original request.
+                            if id.starts_with("session-") {
+                                v.request_id = None;
+                            }
                             v.confirmation_listening = Some(id.clone());
                             v.consent_heard_voice = false;
                             v.consent_silence = None;
@@ -3756,6 +3870,17 @@ pub fn start() -> Result<(), JsValue> {
                             let speech = v.snapshot.speech.clone();
                             if speech.failed {
                                 Some("The response was interrupted before it finished".to_string())
+                            } else if v.snapshot.session_pending.is_some()
+                                || v.snapshot.settings_pending.is_some()
+                            {
+                                v.speech_queue.finish_for_confirmation();
+                                if !v.speech_pipeline.idle() {
+                                    v.speech_stream += 1;
+                                    for (url, _) in v.speech_pipeline.drain() {
+                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                    }
+                                }
+                                None
                             } else {
                                 v.speech_queue
                                     .update(&speech.text, speech.done)
@@ -3791,7 +3916,8 @@ pub fn start() -> Result<(), JsValue> {
                                     v.request_id = None;
                                     v.local_phase = None;
                                     let enabled = v.snapshot.settings.followup_enabled
-                                        && v.snapshot.session_pending.is_none();
+                                        && v.snapshot.session_pending.is_none()
+                                        && v.snapshot.settings_pending.is_none();
                                     let ended = v.audio.as_ref().is_some_and(|audio| audio.ended());
                                     v.conversation
                                         .after_reply(conversation_now(), enabled, ended);
@@ -4140,7 +4266,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });
@@ -4225,7 +4351,7 @@ async fn review_followups() -> Result<(), String> {
         let date = js_sys::Date::new(&JsValue::from_f64(due * 1000.));
         detail.set_text_content(Some(&format!(
             "{} · {} · {}",
-            date.to_locale_string("en-GB", &JsValue::UNDEFINED),
+            date.to_locale_string("default", &JsValue::UNDEFINED),
             if e["permitted"] == true {
                 "Spoken permission granted"
             } else {

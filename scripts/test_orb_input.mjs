@@ -41,8 +41,15 @@ const bridge=source.slice(source.indexOf('export function installOrbControls(){'
 const observers=[],forwarded=[];
 const statusNode={textContent:'One task needs attention.'};
 const orb={dataset:{state:'idle'},title:'Hey Ava',getAttribute:()=>null};
-const producer={document:{getElementById:id=>id==='orb'?orb:statusNode},window:{__TAURI__:{event:{emitTo:async(label,name,p)=>forwarded.push(p),listen:async()=>{}}}},MutationObserver:class{constructor(fn){this.fn=fn;}observe(node,options){observers.push({node,options,notify:this.fn});}}};
+let forward;const producer={document:{addEventListener(){},getElementById:id=>id==='orb'?orb:statusNode},window:{__TAURI__:{event:{emitTo:async(label,name,p)=>forwarded.push(p),listen:async(name,fn)=>{forward=fn;}}}},MutationObserver:class{constructor(fn){this.fn=fn;}observe(node,options){observers.push({node,options,notify:this.fn});}}};
 vm.runInNewContext(bridge+';installOrbControls();',producer);
+let focused=false;orb.focus=()=>{focused=true};
+forward({payload:{action:'focus'}});assert.equal(focused,true);
+orb.getAttribute=name=>name==='aria-label'?'Listening for a follow-up.':null;
+const labelObserver=observers.find(o=>o.node===orb);
+assert.ok(labelObserver.options.attributeFilter.includes('aria-label'));
+labelObserver.notify();visualState({payload:forwarded.at(-1)});
+assert.equal(attributes.get('aria-label'),'Listening for a follow-up. One task needs attention.');
 const statusObserver=observers.find(o=>o.node===statusNode);
 assert.ok(statusObserver.options.childList&&statusObserver.options.characterData&&statusObserver.options.subtree);
 statusObserver.notify();
@@ -66,3 +73,25 @@ await flush();releaseFirst();await Promise.all([shrinking,reopening]);
 assert.deepEqual(nativeSizes,[[360,360],[450,540]]);
 assert.equal(nativeModes.at(-1),false);
 console.log('Native resize ordering: setup remains expanded after Settings closes.');
+
+// Exercise the actual media monitor without connecting Web Audio or recording.
+{
+ const monitor=source.slice(source.indexOf('const clocks ='),source.indexOf('export function listenCapture')).replaceAll('export function','function');
+ let now=0;
+ const ctx={performance:{now:()=>now}};
+ vm.runInNewContext(monitor,ctx);
+ const audio=new EventTarget();
+ const fire=name=>audio.dispatchEvent(new Event(name));
+ ctx.watchClip(audio);
+ audio.currentTime=0;
+ fire('waiting'); // initial buffering
+ fire('playing');
+ now=250;audio.currentTime=.25;fire('timeupdate');
+ assert.equal(ctx.playbackStats().maxLagMs,0);
+ now=550;audio.currentTime=.35;fire('timeupdate');
+ fire('waiting');fire('stalled');fire('playing');fire('pause');
+ fire('playing');audio.ended=true;fire('pause');fire('ended');
+ now=740;ctx.watchClip(audio);audio.ended=false;fire('playing');fire('error');
+ assert.deepEqual({...ctx.playbackStats()},{clips:2,waits:1,stalls:1,pauses:1,errors:1,maxLagMs:200,maxGapMs:190});
+ console.log('Media clock: buffering, pauses, delays, gaps and player reuse passed.');
+}

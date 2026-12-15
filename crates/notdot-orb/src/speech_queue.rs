@@ -21,6 +21,12 @@ impl SpeechQueue {
         self.done |= done;
         Ok(())
     }
+    /// A native read-back replaces the model's "I've prepared this" reply.
+    /// The worker must finish even if no reply text was received.
+    pub(crate) fn finish_for_confirmation(&mut self) {
+        self.cursor = self.text.len();
+        self.done = true;
+    }
     pub(crate) fn finished(&self) -> bool {
         self.done && self.cursor >= self.text.len()
     }
@@ -86,6 +92,17 @@ impl SpeechQueue {
         Some(text[..end].trim().to_owned())
     }
 }
+#[test]
+fn confirmation_replaces_unsent_commentary() {
+    let mut queue = SpeechQueue::default();
+    queue
+        .update("I’ve prepared the change. Please confirm.", false)
+        .unwrap();
+    queue.finish_for_confirmation();
+    assert!(queue.finished());
+    assert!(queue.next().is_none());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

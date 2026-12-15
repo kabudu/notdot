@@ -274,13 +274,18 @@ pub fn app_blocked(bundle_id: &str) -> bool {
         "company.thebrowser.Browser",
     ];
     const PREFIXES: &[&str] = &[
+        "com.kabudu.notdot.",
         "com.1password.",
         "com.agilebits.",
         "com.bitwarden.",
         "com.lastpass.",
     ];
     BLOCKED.iter().any(|b| b.eq_ignore_ascii_case(bundle_id))
-        || PREFIXES.iter().any(|p| bundle_id.starts_with(p))
+        || PREFIXES.iter().any(|p| {
+            bundle_id
+                .get(..p.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(p))
+        })
 }
 
 /// The origin of an address notdot may open, or why not.
@@ -1044,6 +1049,8 @@ mod tests {
             assert!(app_blocked(blocked), "{blocked}");
         }
         assert!(!app_blocked("dev.notdot.fixture.counter"));
+        assert!(app_blocked("COM.KABUDU.NOTDOT.QA"));
+        assert!(app_blocked("Com.Bitwarden.Desktop"));
         assert!(!app_blocked("com.apple.TextEdit"));
     }
 

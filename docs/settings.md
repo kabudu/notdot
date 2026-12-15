@@ -71,14 +71,22 @@ Choose what it may do under **Other Codex chats**:
 | Mode | What happens |
 | --- | --- |
 | **Read only** | Find chats and read messages. This is the default. |
-| **Confirm before sending** | Read back the destination and instruction before each change. Say **“yes, please send that message”**, or **“yes, please stop that task”** for stopping a task. A bare “yes” does not approve it. |
+| **Confirm before sending** | Read back the destination and instruction before each change. Say **“Yes, send it”** to send a message or **“Yes, stop it”** to stop a task. You can also say **“Yes, please send that message”** or **“Yes, please stop that task”**. A bare “yes” does not approve it. |
 | **Send when asked** | Act directly on an exact request such as **“Tell Website to make the button clearer”**, using the chat's saved name and your original words. Different or ambiguous wording is read back for confirmation. |
+
+### Change a running task by voice
+
+When notdot has one task running in another Codex chat, say **“Actually, change that task to compare train fares for Friday.”** Use your usual wake phrase or click the orb first. If you’ve enabled voice interruption, you can also say it while notdot is speaking.
+
+notdot reads back the chat and the change. Say **“Yes, add it”** or **“No”**. The longer **“Yes, please add that instruction”** also works. If your answer is unclear, notdot asks once more. If it still can’t confirm, the task continues unchanged. This shortcut always asks, even in **Send when asked** mode, because you didn’t name a chat. It’s available to the owner with chat changes enabled. If several tasks are running, name the chat instead.
+
+Wait for the read-back to finish before answering. The task keeps running while you speak. A correction can’t undo work already done. If the original task ends before you confirm, notdot won’t send the instruction to a replacement task. Check the result before starting new work.
 
 ### Hear task results
 
 Add **“and let me know when it’s done”** to a request, for example **“Tell Website to make the button clearer, and let me know when it’s done.”** Or turn on **Report task results** to receive reports for tasks notdot starts from then on. This does not change your chat-control permissions.
 
-notdot separates a task ending from its outcome. Reports distinguish **reported success**, **failure**, **partly complete** and **unverified**. This applies to drafts, research, bookings and coding. The task reports what it checked and what remains; notdot does not independently verify those claims. A success claim with a failed check is reported as failure. Missing or unusable checks stay unverified. Runtime failures and interruptions cannot be overwritten by a success claim. An unsupported request for approval or input is flagged as needing attention, without granting approval or answering it. A task can also report that it needs clarification, sign-in or help with a blocker. notdot tells you to check that chat; the report cannot authorise an action.
+When you change a running task, notdot asks Codex to check the updated request and leave out any goals you replaced. notdot separates a task ending from its outcome. Reports distinguish **reported success**, **failure**, **partly complete** and **unverified**. This applies to drafts, research, bookings and coding. The task reports what it checked and what remains; notdot does not independently verify those claims. A success claim with a failed check is reported as failure. Missing or unusable checks stay unverified. Runtime failures and interruptions cannot be overwritten by a success claim. An unsupported request for approval or input is flagged as needing attention, without granting approval or answering it. A task can also report that it needs clarification, sign-in or help with a blocker. notdot tells you to check that chat; the report cannot authorise an action.
 
 Ask **“What needs me?”**, **“What’s still running?”** or **“Read my task updates.”** These cover tasks notdot started, not the live state of every chat open in Codex Desktop. Spoken updates still require your request or **Report task results**; the quiet task cues do not enable announcements.
 

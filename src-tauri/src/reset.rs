@@ -146,9 +146,7 @@ pub async fn reset_memory(
     state
         .generation
         .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    if let Some(bridge) = context.bridge.lock().await.take() {
-        bridge.shutdown().await;
-    }
+    state.shutdown_profiles().await;
     app.restart();
 }
 #[cfg(test)]
