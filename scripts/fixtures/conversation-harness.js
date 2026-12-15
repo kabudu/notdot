@@ -150,7 +150,7 @@
     }
     if(cmd==='cancel_settings'){cancelSettings(args.id);return null;}
     if(cmd==='session_question'){record('session-question',{id:args.id});state.session_pending=null;return args.id.includes('automatic')?{outcome:'Sent to Synthetic.'}:{question:'Send the staged instruction to Synthetic? Say yes, please send that message.'};}
-    if(cmd==='answer_session'){record('session-answer',{text:args.text});return ['yes, please send that message','yes, send it'].includes(args.text)?'Sent to Synthetic.':'Cancelled. Nothing was sent.';}
+    if(cmd==='answer_session'){record('session-answer',{id:args.id,text:args.text});if(args.id==='session-retry'&&args.text==='yes')return {retry:'Say yes, please add that instruction, or no.'};return ['yes, please add that instruction','yes, please send that message','yes, send it'].includes(args.text)?'Sent to Synthetic.':'Cancelled. Nothing was sent.';}
     if(cmd==='cancel_session'){if(state.session_pending || args.id){record('session-cancel');state.session_pending=null;}return null;}
     if(cmd==='cancel_followup_speech'){noticeGeneration++;record('notice-cancel');return null;}
     if(cmd==='announce_followup'){
@@ -178,6 +178,27 @@
     const output=document.getElementById('harness-results'),passed=[];
     function ok(name,condition){if(!condition)throw Error(name);passed.push(name);output.textContent=JSON.stringify({status:'running',passed},null,2);}
     try {
+      if(location.hash==='#session-retry'){
+        for(const cancel of [false,true]){
+          await clean();settings.followup_enabled=false;
+          const captures=count('capture'),answers=count('session-answer'),cancels=count('session-cancel');
+          state.session_pending='session-retry';
+          await until(()=>count('capture')===captures+1);
+          submit('yes');
+          await until(()=>count('capture')===captures+2);
+          if(cancel){
+            pressEscape();
+            await until(()=>count('session-cancel')>cancels);
+            ok('Escape revokes the retry without answering',count('session-answer')===answers+1);
+          } else {
+            submit('yes, please add that instruction');
+            await until(()=>count('session-answer')===answers+2);
+            await sleep(800);
+            ok('One fresh capture for the same proposal',count('capture')===captures+2&&log.filter(x=>x.event==='session-answer').every(x=>x.id==='session-retry'));
+          }
+        }
+        output.textContent=JSON.stringify({status:'passed',passed});return;
+      }
       if(location.hash==='#tasks-only'){
         await clean();settings.followup_enabled=false;
         const orb=document.getElementById('orb');

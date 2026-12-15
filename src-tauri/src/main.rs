@@ -1809,7 +1809,8 @@ async fn answer_session(
     id: String,
     text: String,
     capture_token: Option<String>,
-) -> Result<String, String> {
+) -> Result<Value, String> {
+    use notdot_core::session_control::VoiceAnswer;
     let identity = crate::profile_access::check_capture(&state, capture_token.as_deref())?;
     let context = state.context();
     if text.len() > 24000 {
@@ -1820,14 +1821,18 @@ async fn answer_session(
         .session_consent
         .lock()
         .expect("session consent")
-        .answer(&id, &text)?;
+        .answer_voice(&id, &text)?;
     match plan {
-        Some(plan) => Ok(
+        VoiceAnswer::Execute(plan) => Ok(Value::String(
             execute_session(&state, plan, context.clone(), identity.clone())
                 .await
                 .unwrap_or_else(|e| format!("The chat action could not be confirmed: {e}")),
-        ),
-        None => Ok("Cancelled. Nothing was sent or changed.".into()),
+        )),
+        VoiceAnswer::Retry(prompt) => Ok(json!({"retry":prompt})),
+        VoiceAnswer::Declined => Ok(json!("Cancelled. Nothing was sent or changed.")),
+        VoiceAnswer::Unconfirmed => Ok(json!(
+            "I couldn’t confirm that. Nothing was sent or changed."
+        )),
     }
 }
 #[tauri::command]

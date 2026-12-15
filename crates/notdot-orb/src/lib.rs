@@ -1961,10 +1961,22 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         if view.borrow().generation != generation {
             return Ok(());
         }
-        view.borrow_mut().confirmation_listening = None;
-        let answer = result
-            .as_string()
-            .ok_or("Confirmation returned no answer")?;
+        let (answer, retry) = if let Some(answer) = result.as_string() {
+            view.borrow_mut().confirmation_listening = None;
+            (answer, false)
+        } else if id.starts_with("session-") {
+            let response: Value =
+                serde_wasm_bindgen::from_value(result).map_err(|e| e.to_string())?;
+            (
+                response["retry"]
+                    .as_str()
+                    .ok_or("Missing confirmation question")?
+                    .to_owned(),
+                true,
+            )
+        } else {
+            return Err("Confirmation returned no answer".into());
+        };
         let audio = call("speak", json!({"text":answer})).await?;
         if view.borrow().generation != generation {
             return Ok(());
@@ -1973,6 +1985,18 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         let playback = view.borrow().audio.clone();
         if let Some(audio) = playback {
             wait_for_audio(&view, generation, &audio).await?;
+        }
+        if view.borrow().generation != generation {
+            return Ok(());
+        }
+        if retry {
+            {
+                let mut v = view.borrow_mut();
+                v.local_phase = None;
+                v.consent_heard_voice = false;
+                v.consent_silence = None;
+            }
+            return Box::pin(voice(view)).await;
         }
         view.borrow_mut().local_phase = None;
         return Ok(());

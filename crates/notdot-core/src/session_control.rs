@@ -240,8 +240,13 @@ fn strip_command<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
 /// An answer arriving after the prompt closed must never become a fresh
 /// instruction to the companion model.
 pub fn expired_task_answer(text: &str) -> bool {
+    let answer = words(text);
+    let phrase = answer
+        .strip_prefix("i told you ")
+        .or_else(|| answer.strip_prefix("i said "))
+        .unwrap_or(&answer);
     matches!(
-        words(text).as_str(),
+        phrase,
         "yes add it"
             | "yes send it"
             | "yes stop it"
@@ -311,12 +316,20 @@ impl Authorised {
         self.valid.load(Ordering::SeqCst) && Instant::now() < self.expires
     }
 }
+pub enum VoiceAnswer {
+    Execute(Authorised),
+    Declined,
+    Retry(String),
+    Unconfirmed,
+}
+
 struct Pending {
     expected_turn: Option<String>,
     id: String,
     plan: Plan,
     created: Instant,
     offered: bool,
+    retried: bool,
     automatic: bool,
     notify: bool,
 }
@@ -445,6 +458,7 @@ impl Consent {
             plan,
             created: Instant::now(),
             offered: false,
+            retried: false,
             automatic,
             notify,
         });
@@ -497,32 +511,72 @@ impl Consent {
         Ok(Decision::Ask(question))
     }
     pub fn answer(&mut self, id: &str, text: &str) -> Result<Option<Authorised>, String> {
+        Ok(match self.decide(id, text, false)? {
+            VoiceAnswer::Execute(plan) => Some(plan),
+            _ => None,
+        })
+    }
+
+    pub fn answer_voice(&mut self, id: &str, text: &str) -> Result<VoiceAnswer, String> {
+        self.decide(id, text, true)
+    }
+
+    fn decide(&mut self, id: &str, text: &str, voice: bool) -> Result<VoiceAnswer, String> {
         self.prune();
-        if !self
+        let p = self
             .pending
-            .as_ref()
-            .is_some_and(|p| p.id == id && p.offered)
-        {
-            return Err("That chat confirmation expired".into());
-        }
-        let p = self.pending.take().expect("checked proposal");
+            .as_mut()
+            .filter(|p| p.id == id && p.offered)
+            .ok_or("That chat confirmation expired")?;
         let expected = if p.plan.action == Action::Stop {
             "yes stop it"
         } else {
             "yes send it"
         };
         let answer = words(text);
-        let longer = words(p.plan.confirmation_phrase());
-        Ok((answer == expected
-            || answer == longer
-            || (p.plan.action == Action::Steer && answer == "yes add it"))
-            .then_some(Authorised {
-                plan: p.plan,
-                expected_turn: p.expected_turn,
-                notify: p.notify,
-                valid: self.authority.clone(),
-                expires: p.created + Duration::from_secs(120),
-            }))
+        let approved = answer == expected
+            || answer == words(p.plan.confirmation_phrase())
+            || (p.plan.action == Action::Steer && answer == "yes add it");
+        if !approved {
+            let declined = answer.split_whitespace().any(|word| {
+                matches!(
+                    word,
+                    "no" | "nope"
+                        | "cancel"
+                        | "stop"
+                        | "not"
+                        | "don"
+                        | "dont"
+                        | "never"
+                        | "nevermind"
+                        | "deny"
+                        | "abort"
+                )
+            });
+            // Keep the same proposal, task turn and deadline. Only an exact
+            // answer on the next capture can authorise the change.
+            if voice && p.plan.action == Action::Steer && !declined && !p.retried {
+                p.retried = true;
+                return Ok(VoiceAnswer::Retry(format!(
+                    "I didn’t catch that. Say {}, or no.",
+                    p.plan.confirmation_phrase()
+                )));
+            }
+            self.pending = None;
+            return Ok(if declined {
+                VoiceAnswer::Declined
+            } else {
+                VoiceAnswer::Unconfirmed
+            });
+        }
+        let p = self.pending.take().expect("checked proposal");
+        Ok(VoiceAnswer::Execute(Authorised {
+            plan: p.plan,
+            expected_turn: p.expected_turn,
+            notify: p.notify,
+            valid: self.authority.clone(),
+            expires: p.created + Duration::from_secs(120),
+        }))
     }
     pub fn cancel_id(&mut self, id: &str) {
         if self.issued_id.as_deref() == Some(id) {
@@ -581,6 +635,63 @@ mod tests {
             correction("Actually, uh, change that task to Keep ‘um’ in the text."),
             Some("Keep ‘um’ in the text.")
         );
+    }
+
+    #[test]
+    fn voice_retry_preserves_turn_and_deadline_and_never_guesses() {
+        let mut consent = Consent::default();
+        let mut offer = || {
+            consent.begin_voice(
+                Mode::Confirm,
+                "Change that task to finish now",
+                Targets(vec![running()]),
+            );
+            let id = consent.stage_correction().unwrap();
+            consent.question(&id).unwrap();
+            (std::mem::take(&mut consent), id)
+        };
+        for reply in ["No.", "No, don't.", "Cancel", "Do not allow", "Stop"] {
+            let (mut c, id) = offer();
+            assert!(matches!(
+                c.answer_voice(&id, reply).unwrap(),
+                VoiceAnswer::Declined
+            ));
+            assert!(!c.waiting());
+        }
+        for reply in ["Yes", "yes edit", "add it", "yes add it later"] {
+            let (mut c, id) = offer();
+            let created = c.pending.as_ref().unwrap().created;
+            assert!(matches!(
+                c.answer_voice(&id, reply).unwrap(),
+                VoiceAnswer::Retry(_)
+            ));
+            assert!(c.answer_voice("wrong", "yes add it").is_err());
+            assert_eq!(c.pending.as_ref().unwrap().created, created);
+            let VoiceAnswer::Execute(plan) = c
+                .answer_voice(&id, "Yes, please add that instruction.")
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(plan.expected_turn(), Some("turn-A"));
+            assert!(c.answer_voice(&id, "yes add it").is_err());
+        }
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        assert!(matches!(
+            c.answer_voice(&id, "yes").unwrap(),
+            VoiceAnswer::Unconfirmed
+        ));
+        assert!(!c.waiting());
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        c.cancel_id(&id);
+        assert!(c.answer_voice(&id, "yes add it").is_err());
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        c.pending.as_mut().unwrap().created = Instant::now() - Duration::from_secs(121);
+        assert!(c.answer_voice(&id, "yes add it").is_err());
+        assert!(expired_task_answer("I told you, yes. Add it."));
     }
 
     #[test]
