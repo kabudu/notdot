@@ -112,6 +112,7 @@
     if(cmd==='interrupt_end'){record('interrupt-end');if(interruptPending){const done=interruptPending;interruptPending=null;done({interrupt:'resume',line:'Capture cancelled.'});}return null;}
     if(cmd==='start_capture'&&args.interrupt){if(args.interrupt!=='session-'+sessions)throw Error('Interruption is no longer available');capture++;state.wake={phase:'capturing',capture_token:args.token,request_id:null,manual:true,rms:0};record('interrupt-capture',{token:args.token});emit('capturing',args.token);return null;}
     if(cmd==='start_capture'){
+      if(window.failRetry){window.failRetry=false;throw Error('Microphone unavailable');}
       if(active || state.phase!=='idle') throw Error('Capture overlapped playback/model');
       if(args.followup && performance.now()-lastEnd<590) throw Error('Echo guard violated');
       record('pending-capture',{followup:!!args.followup,token:args.token});
@@ -179,12 +180,24 @@
     function ok(name,condition){if(!condition)throw Error(name);passed.push(name);output.textContent=JSON.stringify({status:'running',passed},null,2);}
     try {
       if(location.hash==='#session-retry'){
-        for(const cancel of [false,true]){
+        for(const cancel of [false,true,'failure']){
           await clean();settings.followup_enabled=false;
           const captures=count('capture'),answers=count('session-answer'),cancels=count('session-cancel');
           state.session_pending='session-retry';
           await until(()=>count('capture')===captures+1);
+          window.failRetry=cancel==='failure';
           submit('yes');
+          if(cancel==='failure'){
+            await until(()=>count('session-cancel')>cancels);
+            ok('Failed microphone restart revokes consent',count('session-answer')===answers+1);
+            document.getElementById('panel').close();
+            await sleep(700);
+            orbClick();
+            await until(()=>count('capture')===captures+2);
+            ok('Manual voice input recovers after failed retry',true);
+            pressEscape();
+            continue;
+          }
           await until(()=>count('capture')===captures+2);
           if(cancel){
             pressEscape();

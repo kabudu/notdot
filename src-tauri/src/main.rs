@@ -170,6 +170,34 @@ struct AppState {
     interrupt: interrupt::Interrupt,
 }
 impl AppState {
+    fn owner_panel(&self, window: &tauri::WebviewWindow) -> Result<(), String> {
+        if window.label() != "main"
+            || !window.is_visible().unwrap_or(false)
+            || window.is_minimized().unwrap_or(true)
+            || self.context().id != self.profiles.owner().id
+        {
+            return Err("Open Settings on this computer and switch to the owner first.".into());
+        }
+        Ok(())
+    }
+    async fn shutdown_profiles(&self) {
+        for context in self.profiles.all().unwrap_or_default() {
+            context
+                .session_consent
+                .lock()
+                .expect("session consent")
+                .cancel();
+            let _ = context.learning.shutdown().await;
+            let bridge = context.bridge.lock().await.take();
+            if let Some(bridge) = bridge {
+                bridge.shutdown().await;
+            }
+            let runtime = context.session_runtime.lock().await.take();
+            if let Some(runtime) = runtime {
+                runtime.shutdown().await;
+            }
+        }
+    }
     fn context(&self) -> Arc<profile_context::ProfileContext> {
         self.active_context.read().expect("active context").clone()
     }
@@ -246,15 +274,16 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
     }
     log.current = current;
     log.last_write = Some(std::time::Instant::now());
+    if !cfg!(debug_assertions) {
+        return Ok(());
+    }
     let data=serde_json::to_vec_pretty(&json!({"current":log.current,"transitions":log.transitions,"peak_speaking_rms":log.peak_speaking_rms})).map_err(|e|e.to_string())?;
     let path = state.path.with_file_name("visual-status.json");
     tokio::task::spawn_blocking(move || {
-        let temp = path.with_extension("tmp");
-        std::fs::write(&temp, data).and_then(|()| std::fs::rename(temp, path))
+        file_dialog::write_atomic(&path, &data).map_err(String::from)
     })
     .await
     .map_err(|e| e.to_string())?
-    .map_err(|e| e.to_string())
 }
 fn app_context() -> tauri::Context<tauri::Wry> {
     tauri::generate_context!()
@@ -939,7 +968,7 @@ async fn model_catalog(state: State<'_, Arc<AppState>>) -> Result<Value, String>
 }
 #[tauri::command]
 async fn save_settings(
-    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     mut settings: Settings,
     key: Option<String>,
@@ -947,6 +976,7 @@ async fn save_settings(
     validate_model: Option<bool>,
     voice_change: Option<voice_settings::SaveGuard>,
 ) -> Result<(), String> {
+    state.owner_panel(&window)?;
     let context = state.context();
     let expected_settings = voice_change.as_ref().map(|guard| &guard.expected);
     let settings_request = voice_change.as_ref().map(|guard| guard.request.as_str());
@@ -1025,7 +1055,7 @@ async fn save_settings(
     }
     voice_settings::check_locked_save(&state, &snap.settings, expected_settings, settings_request)?;
     let previous_startup = snap.settings.startup;
-    if let Err(e) = startup::configure(&app, settings.startup) {
+    if let Err(e) = startup::configure(window.app_handle(), settings.startup) {
         drop(snap);
         if key_changed {
             state.quota.invalidate().await?;
@@ -1033,7 +1063,7 @@ async fn save_settings(
         return Err(e);
     }
     if let Err(e) = settings.save(&state.path) {
-        let _ = startup::configure(&app, previous_startup);
+        let _ = startup::configure(window.app_handle(), previous_startup);
         drop(snap);
         if key_changed {
             state.quota.invalidate().await?;
@@ -1092,7 +1122,11 @@ async fn save_settings(
     Ok(())
 }
 #[tauri::command]
-async fn clear_voice_key(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+async fn clear_voice_key(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+) -> Result<(), String> {
+    state.owner_panel(&window)?;
     let id = state.snapshot.lock().await.settings.voice_provider.clone();
     state.credentials.remove(&id).await?;
     let mut snapshot = state.snapshot.lock().await;
@@ -1411,6 +1445,11 @@ async fn send_message(
 ) -> Result<String, String> {
     let identity = profile_access::check_capture(&state, capture_token.as_deref())?;
     let context = state.context();
+    let name = state.snapshot.lock().await.settings.name.clone();
+    let text = notdot_core::session_control::addressed_correction(&text, &name)
+        .unwrap_or(&text)
+        .to_owned();
+    let correction = notdot_core::session_control::correction(&text).is_some();
     let reconnect = {
         let bridge = context.bridge.lock().await;
         match bridge.as_ref() {
@@ -1421,7 +1460,7 @@ async fn send_message(
     // Corrections use the already running writer, not the companion model.
     let stale_answer =
         capture_token.is_some() && notdot_core::session_control::expired_task_answer(&text);
-    if reconnect && !stale_answer && notdot_core::session_control::correction(&text).is_none() {
+    if reconnect && !stale_answer && !correction {
         connect(state.inner().clone(), false).await?;
     }
     let _profile_turn = context.turn_lock.lock().await;
@@ -1463,9 +1502,21 @@ async fn send_message(
         .take()
         .filter(|(token, _)| Some(token.as_str()) == capture_token.as_deref())
         .map(|(_, targets)| targets);
+    // For typed or browser input, admission is at submission. Never
+    // retarget a native capture at a task that started after speech began.
+    let targets = if capture_token.is_none() && correction && !profile_access::member(&identity) {
+        let runtime = context.session_runtime.lock().await.clone();
+        if let Some(runtime) = runtime {
+            Some(runtime.steering_targets().await)
+        } else {
+            None
+        }
+    } else {
+        targets
+    };
     {
         let mut consent = context.session_consent.lock().expect("session consent");
-        if capture_token.is_some() {
+        if capture_token.is_some() || correction {
             consent.begin_voice(mode, &text, targets.unwrap_or_default());
         } else {
             // Keep the existing destination lookup for non-streaming input.
@@ -1494,7 +1545,7 @@ async fn send_message(
         None if stale_answer => {
             Some("There’s no chat change waiting for approval. Nothing was sent.".to_owned())
         }
-        None if notdot_core::session_control::correction(&text).is_some() => {
+        None if correction => {
             if profile_access::member(&identity) {
                 Some("Only the owner can change a running task.".to_owned())
             } else {
@@ -1719,13 +1770,16 @@ async fn execute_session(
         return Err("The speaker changed. Nothing was sent.".into());
     }
     let runtime = {
-        let mut slot = context.session_runtime.lock().await;
-        if slot.is_none() {
-            *slot = Some(
-                notdot_core::session_runtime::SessionRuntime::connect(&startup::runtime()).await?,
-            );
+        // send_gate serialises writers. Never hold the snapshot lock during startup.
+        let existing = context.session_runtime.lock().await.clone();
+        if let Some(runtime) = existing {
+            runtime
+        } else {
+            let runtime =
+                notdot_core::session_runtime::SessionRuntime::connect(&startup::runtime()).await?;
+            *context.session_runtime.lock().await = Some(runtime.clone());
+            runtime
         }
-        slot.as_ref().expect("initialized session runtime").clone()
     };
     let label = format!(
         "{:?} in {} ({})",
@@ -1932,19 +1986,30 @@ async fn edit_memory(
     id: String,
     content: String,
 ) -> Result<(), String> {
-    let context = state.context();
+    let who = backup::Admitted::capture(&state)?;
+    let context = who.context();
+    let _turn = context.turn_lock.lock().await;
+    who.check(&state)?;
     context.initiative.remove_inferred(Some(&id)).await?;
+    who.check(&state)?;
     context.memory.edit(&id, &content).await
 }
 #[tauri::command]
 async fn forget(state: State<'_, Arc<AppState>>, id: String) -> Result<(), String> {
-    let context = state.context();
+    let who = backup::Admitted::capture(&state)?;
+    let context = who.context();
+    let _turn = context.turn_lock.lock().await;
+    who.check(&state)?;
     context.initiative.remove_inferred(Some(&id)).await?;
+    who.check(&state)?;
     context.memory.forget(&id).await
 }
 #[tauri::command]
 async fn maintain_memory(state: State<'_, Arc<AppState>>) -> Result<String, String> {
-    let context = state.context();
+    let who = backup::Admitted::capture(&state)?;
+    let context = who.context();
+    let _turn = context.turn_lock.lock().await;
+    who.check(&state)?;
     let ticket = context
         .memory
         .learning_ticket()
@@ -2014,10 +2079,12 @@ fn voice_providers() -> Vec<notdot_voice::ProviderInfo> {
 }
 #[tauri::command]
 async fn save_voice_key(
+    window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
     provider: String,
     key: String,
 ) -> Result<(), String> {
+    state.owner_panel(&window)?;
     if key.trim().is_empty() || key.len() > 512 {
         return Err("Enter a valid API key".into());
     }
@@ -2033,17 +2100,24 @@ async fn save_voice_key(
     Ok(())
 }
 #[tauri::command]
-async fn save_deepgram_key(state: State<'_, Arc<AppState>>, key: String) -> Result<(), String> {
+async fn save_deepgram_key(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    key: String,
+) -> Result<(), String> {
+    state.owner_panel(&window)?;
     let key = zeroize::Zeroizing::new(key);
     state.credentials.save("deepgram", &key).await
 }
 
 #[tauri::command]
 async fn authorize_voice_key(
+    window: tauri::WebviewWindow,
     _app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     provider: String,
 ) -> Result<(), String> {
+    state.owner_panel(&window)?;
     let _ = state.credentials.read(&provider, true).await?;
     #[cfg(all(debug_assertions, target_os = "macos"))]
     if is_qa(&_app)
@@ -2448,6 +2522,7 @@ fn main() {
             speakers::speaker_share_chat,
             speakers::speaker_unshare_chat,
             speakers::speaker_recover,
+            speakers::speaker_cleanup,
             speaker_available_chats
         ])
         .setup(|app| {
@@ -2791,11 +2866,7 @@ fn main() {
             if matches!(event, tauri::RunEvent::Exit) {
                 let state = app.state::<Arc<AppState>>().inner().clone();
                 tauri::async_runtime::block_on(async move {
-                    for context in state.profiles.all().unwrap_or_default() {
-                        if let Some(bridge) = context.bridge.lock().await.take() {
-                            bridge.shutdown().await;
-                        }
-                    }
+                    state.shutdown_profiles().await;
                 });
             }
         });

@@ -232,13 +232,11 @@ async fn run(
 ) -> Completion {
     // Prepare routing locally while listening. Only the admitted profile can
     // consume this snapshot, and only for the final transcript of this capture.
-    let context = state.context();
+    // The owner may be speaking after a member. Only bind this snapshot
+    // after the speaker has been admitted and matched to the owner.
+    let context = state.profiles.owner();
     // Never stall microphone capture behind a runtime still connecting.
-    let runtime = context
-        .session_runtime
-        .try_lock()
-        .ok()
-        .and_then(|slot| slot.clone());
+    let runtime = context.session_runtime.lock().await.clone();
     let targets = if let Some(runtime) = runtime {
         runtime.steering_targets().await
     } else {

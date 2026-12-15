@@ -41,8 +41,15 @@ const bridge=source.slice(source.indexOf('export function installOrbControls(){'
 const observers=[],forwarded=[];
 const statusNode={textContent:'One task needs attention.'};
 const orb={dataset:{state:'idle'},title:'Hey Ava',getAttribute:()=>null};
-const producer={document:{getElementById:id=>id==='orb'?orb:statusNode},window:{__TAURI__:{event:{emitTo:async(label,name,p)=>forwarded.push(p),listen:async()=>{}}}},MutationObserver:class{constructor(fn){this.fn=fn;}observe(node,options){observers.push({node,options,notify:this.fn});}}};
+let forward;const producer={document:{addEventListener(){},getElementById:id=>id==='orb'?orb:statusNode},window:{__TAURI__:{event:{emitTo:async(label,name,p)=>forwarded.push(p),listen:async(name,fn)=>{forward=fn;}}}},MutationObserver:class{constructor(fn){this.fn=fn;}observe(node,options){observers.push({node,options,notify:this.fn});}}};
 vm.runInNewContext(bridge+';installOrbControls();',producer);
+let focused=false;orb.focus=()=>{focused=true};
+forward({payload:{action:'focus'}});assert.equal(focused,true);
+orb.getAttribute=name=>name==='aria-label'?'Listening for a follow-up.':null;
+const labelObserver=observers.find(o=>o.node===orb);
+assert.ok(labelObserver.options.attributeFilter.includes('aria-label'));
+labelObserver.notify();visualState({payload:forwarded.at(-1)});
+assert.equal(attributes.get('aria-label'),'Listening for a follow-up. One task needs attention.');
 const statusObserver=observers.find(o=>o.node===statusNode);
 assert.ok(statusObserver.options.childList&&statusObserver.options.characterData&&statusObserver.options.subtree);
 statusObserver.notify();

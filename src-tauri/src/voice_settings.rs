@@ -177,7 +177,6 @@ pub fn cancel_settings(state: State<'_, Arc<AppState>>, id: Option<String>) {
 #[tauri::command]
 pub async fn answer_settings(
     window: tauri::WebviewWindow,
-    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     id: String,
     text: String,
@@ -224,7 +223,7 @@ pub async fn answer_settings(
         }
         let expected = serde_json::to_value(approved.base()).expect("serializable settings");
         super::save_settings(
-            app,
+            window,
             state.clone(),
             candidate,
             None,

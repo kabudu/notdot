@@ -71,7 +71,7 @@ Choose what it may do under **Other Codex chats**:
 | Mode | What happens |
 | --- | --- |
 | **Read only** | Find chats and read messages. This is the default. |
-| **Confirm before sending** | Read back the destination and instruction before each change. Say **“yes, please send that message”**, or **“yes, please stop that task”** for stopping a task. A bare “yes” does not approve it. |
+| **Confirm before sending** | Read back the destination and instruction before each change. Say **“Yes, send it”** to send a message or **“Yes, stop it”** to stop a task. You can also say **“Yes, please send that message”** or **“Yes, please stop that task”**. A bare “yes” does not approve it. |
 | **Send when asked** | Act directly on an exact request such as **“Tell Website to make the button clearer”**, using the chat's saved name and your original words. Different or ambiguous wording is read back for confirmation. |
 
 ### Change a running task by voice

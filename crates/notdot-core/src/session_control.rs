@@ -256,15 +256,25 @@ pub fn expired_task_answer(text: &str) -> bool {
     )
 }
 
+/// Only discard an address when the rest is a complete correction.
+pub fn addressed_correction<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let body = strip_command(text.trim(), "hey ")?;
+    let prefix = body.get(..name.len())?;
+    if name.is_empty() || !prefix.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let rest = body.get(name.len()..)?;
+    let command = rest.trim_start_matches([' ', ',', '.', '!', '…']);
+    if rest == command {
+        return None;
+    }
+    correction(command).map(|_| command)
+}
+
 /// Only an explicit task correction can take this shortcut. “Actually” by
 /// itself often redirects a conversation, not a background job.
 pub fn correction(text: &str) -> Option<&str> {
     let text = text.trim();
-    // Observed Flux substitution. Keep this exact and anchored: never
-    // discard arbitrary lead-ins (especially negations or quotations).
-    if let Some(message) = strip_command(text, "they change that task to ") {
-        return Some(message);
-    }
     // Consume only a short spoken preamble at the beginning. Never search
     // through a sentence for a command, or normalise the instruction itself.
     let mut body = text;
@@ -695,9 +705,18 @@ mod tests {
     }
 
     #[test]
-    fn flux_correction_needs_an_explicit_answer_even_in_direct_mode() {
+    fn addressed_corrections_reject_third_person_statements() {
+        assert_eq!(
+            addressed_correction("Hey Ava, change that task to Blue.", "Ava"),
+            Some("change that task to Blue.")
+        );
+        assert!(addressed_correction("Hey Ava, change that task to Blue.", "Anna").is_none());
+        assert!(correction("They change that task to Blue.").is_none());
+    }
+    #[test]
+    fn correction_needs_an_explicit_answer_even_in_direct_mode() {
         let transcript =
-            "They change that task to end the story immediately with the words blue umbrella.";
+            "Change that task to end the story immediately with the words blue umbrella.";
         let mut consent = Consent::default();
         for answer in ["no", "yes", "yes add it later", "Yes, add it."] {
             consent.begin_voice(Mode::WhenAsked, transcript, Targets(vec![running()]));

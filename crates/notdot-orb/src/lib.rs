@@ -63,11 +63,19 @@ export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
 export function installOrbControls(){
 const orb=document.getElementById('orb');
+const closeOutside=e=>{
+ const popup=document.getElementById('voice-popup'),toggle=document.getElementById('voice-toggle');
+ if(popup&&!popup.hidden&&toggle&&!popup.contains(e.target)&&!toggle.contains(e.target)){
+   popup.hidden=true;toggle.setAttribute('aria-expanded','false');
+ }
+};
+document.addEventListener('focusin',closeOutside);
+document.addEventListener('pointerdown',closeOutside);
 const notify=()=>window.__TAURI__.event.emitTo('orb-input','orb-visual-state',{
-    mode:orb.dataset.state||'idle',help:orb.title,status:document.getElementById('orb-status')?.textContent||'',pressed:orb.getAttribute('aria-pressed')
+    mode:orb.dataset.state||'idle',label:orb.getAttribute('aria-label'),help:orb.title,status:document.getElementById('orb-status')?.textContent||'',pressed:orb.getAttribute('aria-pressed')
 }).catch(()=>{});
 new MutationObserver(notify).observe(document.getElementById('orb-status'),{childList:true,characterData:true,subtree:true});
-new MutationObserver(notify).observe(orb,{attributes:true,attributeFilter:['data-state','title','aria-pressed']});
+new MutationObserver(notify).observe(orb,{attributes:true,attributeFilter:['data-state','title','aria-pressed','aria-label']});
 return window.__TAURI__.event.listen('orb-control',e=>{
     const c=document.getElementById('orb'),p=e.payload;
     if(!c||!p||typeof p!=='object')return;
@@ -78,6 +86,7 @@ return window.__TAURI__.event.listen('orb-control',e=>{
         c.dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:1,clientY:1,button:0}));
     }else if(p.action==='settings')c.dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));
     else if(p.action==='key'){c.focus();c.dispatchEvent(new KeyboardEvent('keydown',{bubbles:true,cancelable:true,key:p.key,metaKey:p.meta,ctrlKey:p.ctrl,repeat:p.repeat}));}
+    else if(p.action==='focus')c.focus();
     else if(p.action==='blur')c.blur();
 })}
 let resizeQueue=Promise.resolve();
@@ -509,7 +518,7 @@ fn usage_time(value: &Value) -> String {
         .as_f64()
         .map(|t| {
             js_sys::Date::new(&JsValue::from_f64(t * 1000.))
-                .to_locale_string("en-GB", &JsValue::UNDEFINED)
+                .to_locale_string("default", &JsValue::UNDEFINED)
                 .as_string()
                 .unwrap_or_default()
         })
@@ -935,7 +944,6 @@ async fn say_refusal(view: Shared, line: String, generation: u64) -> Result<(), 
 }
 fn close_intelligence_picker() {
     let _ = element("intelligence-section").remove_attribute("open");
-    let _ = element("intelligence-toggle").set_attribute("aria-expanded", "false");
 }
 fn effort_label(value: &str) -> String {
     let mut label = match value {
@@ -1789,7 +1797,8 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             synthesize_sentence(view.clone(), (generation, stream), seq, text, context);
         }
         if let Some((url, sentence)) = next {
-            if view.borrow().speech_started.is_none() {
+            let first_sentence = view.borrow().speech_started.is_none();
+            if first_sentence {
                 interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
                     let _ = web_sys::Url::revoke_object_url(&url);
@@ -1805,7 +1814,7 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             // sample. Never wait on a device or permission prompt indefinitely.
             interruption::sync(&view);
             for _ in 0..25 {
-                if !view.borrow().interrupt_starting {
+                if !first_sentence || !view.borrow().interrupt_starting {
                     break;
                 }
                 speech_delay(10).await?;
@@ -1996,7 +2005,16 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
                 v.consent_heard_voice = false;
                 v.consent_silence = None;
             }
-            return Box::pin(voice(view)).await;
+            let result = Box::pin(voice(view.clone())).await;
+            if let Err(error) = result {
+                let same = view.borrow().confirmation_listening.as_deref() == Some(&id);
+                if same {
+                    stop_audio(&view);
+                    message(error);
+                    open_panel(&view);
+                }
+            }
+            return Ok(());
         }
         view.borrow_mut().local_phase = None;
         return Ok(());
@@ -2004,7 +2022,11 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
     let confirmation = view.borrow_mut().update_listening.take();
     if let Some(version) = confirmation {
         view.borrow_mut().local_phase = None;
-        call("answer_update", json!({"text":text,"version":version})).await?;
+        call(
+            "answer_update",
+            json!({"text":text,"version":version,"captureToken":capture_token}),
+        )
+        .await?;
         return Ok(());
     }
     if view.borrow().conversation.listening() && conversation::is_goodbye(&text) {
@@ -2897,8 +2919,7 @@ pub fn start() -> Result<(), JsValue> {
     });
     on(element("intelligence-section").as_ref(), "toggle", |_| {
         let open = element("intelligence-section").has_attribute("open");
-        let _ = element("intelligence-toggle")
-            .set_attribute("aria-expanded", if open { "true" } else { "false" });
+
         // Settings search opens matching disclosures programmatically. Keep
         // the caret in that search rather than stealing the remaining input.
         if open && input("settings-search").value().trim().is_empty() {
@@ -3472,7 +3493,7 @@ pub fn start() -> Result<(), JsValue> {
                             if let Err(e) = wake_request(companion.clone(), id, generation).await
                                 && companion.borrow().generation == generation
                             {
-                                companion.borrow_mut().local_phase = None;
+                                stop_audio(&companion);
                                 message(e);
                                 open_panel(&companion);
                             }
@@ -3849,8 +3870,16 @@ pub fn start() -> Result<(), JsValue> {
                             let speech = v.snapshot.speech.clone();
                             if speech.failed {
                                 Some("The response was interrupted before it finished".to_string())
-                            } else if v.snapshot.session_pending.is_some() {
+                            } else if v.snapshot.session_pending.is_some()
+                                || v.snapshot.settings_pending.is_some()
+                            {
                                 v.speech_queue.finish_for_confirmation();
+                                if !v.speech_pipeline.idle() {
+                                    v.speech_stream += 1;
+                                    for (url, _) in v.speech_pipeline.drain() {
+                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                    }
+                                }
                                 None
                             } else {
                                 v.speech_queue
@@ -3887,7 +3916,8 @@ pub fn start() -> Result<(), JsValue> {
                                     v.request_id = None;
                                     v.local_phase = None;
                                     let enabled = v.snapshot.settings.followup_enabled
-                                        && v.snapshot.session_pending.is_none();
+                                        && v.snapshot.session_pending.is_none()
+                                        && v.snapshot.settings_pending.is_none();
                                     let ended = v.audio.as_ref().is_some_and(|audio| audio.ended());
                                     v.conversation
                                         .after_reply(conversation_now(), enabled, ended);
@@ -4321,7 +4351,7 @@ async fn review_followups() -> Result<(), String> {
         let date = js_sys::Date::new(&JsValue::from_f64(due * 1000.));
         detail.set_text_content(Some(&format!(
             "{} · {} · {}",
-            date.to_locale_string("en-GB", &JsValue::UNDEFINED),
+            date.to_locale_string("default", &JsValue::UNDEFINED),
             if e["permitted"] == true {
                 "Spoken permission granted"
             } else {

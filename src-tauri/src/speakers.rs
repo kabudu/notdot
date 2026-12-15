@@ -35,6 +35,9 @@ fn id(text: &str) -> Result<ProfileId, String> {
 #[tauri::command]
 pub fn speaker_summary(state: State<'_, Arc<AppState>>) -> Value {
     let mut summary = state.speakers.summary();
+    if let Ok(ids) = leftover_ids(&state) {
+        summary["leftovers"] = serde_json::json!(ids);
+    }
     summary["active_profile"] = serde_json::json!(state.context().id);
     summary
 }
@@ -421,8 +424,46 @@ pub fn speaker_unshare_chat(
         .revoke_chat(&local(&window)?, &chat, &id(&profile)?)
 }
 
-/// Recovery after a damaged roster or unusable voices. Returns leftover member
-/// folders (not deleted) so the UI can offer a separate, explicit removal.
+fn leftover_ids(state: &AppState) -> Result<Vec<String>, String> {
+    let roster = state.speakers.roster()?;
+    if roster.recovery_required() || state.context().id != *roster.owner() {
+        return Ok(Vec::new());
+    }
+    let root = state.path.parent().ok_or("App folder unavailable")?;
+    let mut ids: Vec<_> = roster
+        .orphaned_member_dirs(root)
+        .into_iter()
+        .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()))
+        .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+        .collect();
+    ids.sort();
+    Ok(ids)
+}
+
+#[tauri::command]
+pub async fn speaker_cleanup(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    profiles: Vec<String>,
+    confirm_name: String,
+) -> Result<(), String> {
+    let _gate = state.send_gate.lock().await;
+    local(&window)?;
+    state.owner_panel(&window)?;
+    if confirm_name.trim() != "DELETE" || profiles.is_empty() || profiles != leftover_ids(&state)? {
+        return Err("Review the old folders again and type DELETE to confirm.".into());
+    }
+    for profile in profiles {
+        let target = id(&profile)?;
+        if state.speakers.roster()?.profile(&target).is_some() {
+            return Err("This person is still using notdot.".into());
+        }
+        state.profiles.remove_member(&target).await?;
+    }
+    Ok(())
+}
+
+/// A fresh roster leaves old member folders untouched until separate confirmation.
 #[tauri::command]
 pub fn speaker_recover(
     window: tauri::WebviewWindow,
@@ -433,8 +474,7 @@ pub fn speaker_recover(
     let _operation = LOCAL_OPERATIONS
         .lock()
         .map_err(|_| "Voice settings are busy")?;
-    let dirs = state.speakers.recover(&local(&window)?, &owner_name)?;
-    let _ = dirs;
+    state.speakers.recover(&local(&window)?, &owner_name)?;
     // New owner identity and old open store handles must never be mixed.
     app.restart();
 }

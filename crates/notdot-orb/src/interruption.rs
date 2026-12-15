@@ -176,10 +176,10 @@ pub async fn prepare_reply(view: &Shared) {
         }
         v.interrupt_checking = true;
     }
-    let ok = check_support().await.unwrap_or(false);
+    let ok = check_support().await.ok();
     let mut v = view.borrow_mut();
     if v.snapshot.settings.interrupt_enabled {
-        v.interrupt_supported = Some(ok);
+        v.interrupt_supported = ok;
     }
     v.interrupt_checking = false;
 }
@@ -490,13 +490,13 @@ pub fn install(view: &Shared) {
                 target.borrow_mut().interrupt_checking = true;
                 let checked = target.clone();
                 spawn_local(async move {
-                    let ok = check_support().await.unwrap_or(false);
+                    let ok = check_support().await.ok();
                     {
                         let mut v = checked.borrow_mut();
-                        v.interrupt_supported = Some(ok);
+                        v.interrupt_supported = ok;
                         v.interrupt_checking = false;
                     }
-                    if !ok {
+                    if ok != Some(true) {
                         crate::input("interrupt-enabled").set_checked(false);
                     }
                     render_settings(&checked);
