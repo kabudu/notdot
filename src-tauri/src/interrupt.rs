@@ -60,6 +60,8 @@ struct Session {
 #[derive(Default)]
 struct Utterance {
     audio: zeroize::Zeroizing<Vec<f32>>,
+    // A single 100 ms detection can be a transient after playback starts.
+    candidate: bool,
     speaking: bool,
     quiet: usize,
     /// Samples classified as speech so far.
@@ -78,8 +80,11 @@ impl Utterance {
         if self.complete {
             return false;
         }
-        let onset = speech && !self.speaking;
-        self.speaking |= speech;
+        // Require consecutive detections before stopping playback. Keep the
+        // first packet in pre-roll so even a short "Stop" is sent in full.
+        let onset = speech && self.candidate && !self.speaking;
+        self.candidate = speech;
+        self.speaking |= onset;
         self.audio.extend_from_slice(samples);
         if !self.speaking {
             let excess = self.audio.len().saturating_sub(8_000);
@@ -738,10 +743,14 @@ mod tests {
             8000,
             "idle audio is only a half-second pre-roll"
         );
+        assert!(!capture.push(&[0.3; 1600], true), "ignore one transient");
+        assert!(!capture.push(&[0.; 1600], false));
+        assert!(!capture.push(&[0.1; 1600], true), "start a new candidate");
         assert!(
             capture.push(&[0.2; 1600], true),
-            "speech starts without a wake phrase"
+            "sustained speech pauses playback"
         );
+        assert!(capture.audio.contains(&0.1), "retain the first syllable");
         assert!(
             !capture.push(&[0.2; 1600], true),
             "only one onset per utterance"
@@ -804,8 +813,9 @@ mod tests {
             .map(|s| f32::from(s.unwrap()) / 32768.)
             .collect();
         let mut heard = false;
+        let mut capture = super::Utterance::default();
         for chunk in pcm.chunks((rate / 10) as usize) {
-            heard |= gate.accept(chunk, rate).unwrap();
+            heard |= capture.push(chunk, gate.accept(chunk, rate).unwrap());
         }
         assert!(
             heard,

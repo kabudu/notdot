@@ -118,14 +118,25 @@ impl Plan {
         };
         let detail = match self.action {
             Action::Send => format!("Send this to {}: {}", destination, self.message),
-            Action::Steer => format!("Add this instruction to {}: {}", destination, self.message),
+            Action::Steer => format!(
+                "Change the running task in {}: {}",
+                destination, self.message
+            ),
             Action::Stop => format!("Stop the running task in {}", destination),
             Action::Status => format!("Check {}", destination),
         };
-        format!(
-            "{detail}. This uses that chat's existing permissions. Say {} to confirm, or no to cancel.",
-            self.confirmation_phrase()
-        )
+        let end = if detail.ends_with(['.', '?', '!']) {
+            ""
+        } else {
+            "."
+        };
+        let phrase = match self.action {
+            Action::Steer => "yes, add it",
+            Action::Send => "yes, send it",
+            Action::Stop => "yes, stop it",
+            Action::Status => self.confirmation_phrase(),
+        };
+        format!("{detail}{end} This uses the chat’s permissions. Say {phrase}, or no.")
     }
     fn confirmation_phrase(&self) -> &'static str {
         match self.action {
@@ -226,10 +237,29 @@ fn strip_command<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
         .then(|| text[prefix.len()..].trim())
 }
 
+/// An answer arriving after the prompt closed must never become a fresh
+/// instruction to the companion model.
+pub fn expired_task_answer(text: &str) -> bool {
+    matches!(
+        words(text).as_str(),
+        "yes add it"
+            | "yes send it"
+            | "yes stop it"
+            | "yes please add that instruction"
+            | "yes please send that message"
+            | "yes please stop that task"
+    )
+}
+
 /// Only an explicit task correction can take this shortcut. “Actually” by
 /// itself often redirects a conversation, not a background job.
 pub fn correction(text: &str) -> Option<&str> {
     let text = text.trim();
+    // Observed Flux substitution. Keep this exact and anchored: never
+    // discard arbitrary lead-ins (especially negations or quotations).
+    if let Some(message) = strip_command(text, "they change that task to ") {
+        return Some(message);
+    }
     let body = strip_command(text, "actually, ")
         .or_else(|| strip_command(text, "actually "))
         .unwrap_or(text);
@@ -468,15 +498,16 @@ impl Consent {
         };
         let answer = words(text);
         let longer = words(p.plan.confirmation_phrase());
-        Ok(
-            (answer == expected || answer == longer).then_some(Authorised {
+        Ok((answer == expected
+            || answer == longer
+            || (p.plan.action == Action::Steer && answer == "yes add it"))
+            .then_some(Authorised {
                 plan: p.plan,
                 expected_turn: p.expected_turn,
                 notify: p.notify,
                 valid: self.authority.clone(),
                 expires: p.created + Duration::from_secs(120),
-            }),
-        )
+            }))
     }
     pub fn cancel_id(&mut self, id: &str) {
         if self.issued_id.as_deref() == Some(id) {
@@ -509,6 +540,41 @@ mod tests {
             title: "Website".into(),
             turn: Some("turn-A".into()),
         }
+    }
+
+    #[test]
+    fn flux_correction_needs_an_explicit_answer_even_in_direct_mode() {
+        let transcript =
+            "They change that task to end the story immediately with the words blue umbrella.";
+        let mut consent = Consent::default();
+        for answer in ["no", "yes", "yes add it later", "Yes, add it."] {
+            consent.begin_voice(Mode::WhenAsked, transcript, Targets(vec![running()]));
+            let id = consent.stage_correction().unwrap();
+            let Decision::Ask(question) = consent.question(&id).unwrap() else {
+                panic!()
+            };
+            assert!(question.contains("Website") && question.contains("blue umbrella."));
+            let change = consent.answer(&id, answer).unwrap();
+            assert_eq!(change.is_some(), answer == "Yes, add it.");
+            if let Some(change) = change {
+                assert_eq!(change.expected_turn(), Some("turn-A"));
+                assert_eq!(
+                    change.plan().message,
+                    "end the story immediately with the words blue umbrella."
+                );
+            }
+        }
+        for phrase in [
+            "Yes. Please add that instruction.",
+            "Yes, add it.",
+            "Yes, send it.",
+            "Yes, stop it.",
+        ] {
+            assert!(expired_task_answer(phrase));
+        }
+        assert!(!expired_task_answer("Yes, add it to my shopping list"));
+        assert!(correction("Did they change that task to use blue?").is_none());
+        assert!(correction("Don't change that task to use blue.").is_none());
     }
 
     #[test]

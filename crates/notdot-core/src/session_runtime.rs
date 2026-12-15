@@ -629,13 +629,9 @@ impl SessionRuntime {
                         slot.turn = Some(turn.into());
                     }
                     Ok(format!(
-                        "Sent to {}. Codex accepted the task.{}",
+                        "Sent to {}.{}",
                         plan.title,
-                        if notify {
-                            " I'll report when its reply ends, respecting quiet hours."
-                        } else {
-                            ""
-                        }
+                        if notify { " I’ll report back." } else { "" }
                     ))
                 }
                 Err(error) => {
@@ -651,7 +647,12 @@ impl SessionRuntime {
                 }
             }
         } else {
-            let turn=self.active.lock().await.get(&plan.thread_id).and_then(|task| task.turn.clone()).ok_or("Notdot does not own a running task in that chat. It cannot steer or stop a desktop-owned session.")?;
+            let turn = self.active.lock().await.get(&plan.thread_id)
+                .and_then(|task| task.turn.clone()).ok_or(if authority.expected_turn().is_some() {
+                    "That task is no longer running. Nothing was sent. Ask me to send a follow-up if you want to continue."
+                } else {
+                    "Notdot does not own a running task in that chat. It cannot steer or stop a desktop-owned session."
+                })?;
             if let Some(policy) = policy {
                 policy.action(plan)?;
             }
@@ -679,7 +680,10 @@ impl SessionRuntime {
                     {
                         task.notify = true;
                     }
-                    Ok(format!("Added the instruction to {}.", plan.title))
+                    Ok(format!(
+                        "Added your change to the running task in {}.",
+                        plan.title
+                    ))
                 }
                 Action::Stop => {
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);

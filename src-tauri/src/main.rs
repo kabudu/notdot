@@ -1408,7 +1408,9 @@ async fn send_message(
         }
     };
     // Corrections use the already running writer, not the companion model.
-    if reconnect && notdot_core::session_control::correction(&text).is_none() {
+    let stale_answer =
+        capture_token.is_some() && notdot_core::session_control::expired_task_answer(&text);
+    if reconnect && !stale_answer && notdot_core::session_control::correction(&text).is_none() {
         connect(state.inner().clone(), false).await?;
     }
     let _profile_turn = context.turn_lock.lock().await;
@@ -1478,6 +1480,9 @@ async fn send_message(
         None => notes::voice_command(&state, &identity, &context, &text).await,
     };
     let local_reply = match notes_reply {
+        None if stale_answer => {
+            Some("There’s no chat change waiting for approval. Nothing was sent.".to_owned())
+        }
         None if notdot_core::session_control::correction(&text).is_some() => {
             if profile_access::member(&identity) {
                 Some("Only the owner can change a running task.".to_owned())

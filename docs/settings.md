@@ -78,7 +78,7 @@ Choose what it may do under **Other Codex chats**:
 
 When notdot has one task running in another Codex chat, say **“Actually, change that task to compare train fares for Friday.”** Use your usual wake phrase or click the orb first. If you’ve enabled voice interruption, you can also say it while notdot is speaking.
 
-notdot reads back the chat and the change. Say **“Yes, please add that instruction”** or **“No”**. This shortcut always asks, even in **Send when asked** mode, because you didn’t name a chat. It’s available to the owner with chat changes enabled. If several tasks are running, name the chat instead.
+notdot reads back the chat and the change. Say **“Yes, add it”** or **“No”**. The longer **“Yes, please add that instruction”** also works. This shortcut always asks, even in **Send when asked** mode, because you didn’t name a chat. It’s available to the owner with chat changes enabled. If several tasks are running, name the chat instead.
 
 The task keeps running while you speak. A correction can’t undo work already done. If the original task ends before you confirm, notdot won’t send the instruction to a replacement task. Check the result before starting new work.
 

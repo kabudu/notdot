@@ -3767,6 +3767,9 @@ pub fn start() -> Result<(), JsValue> {
                             let speech = v.snapshot.speech.clone();
                             if speech.failed {
                                 Some("The response was interrupted before it finished".to_string())
+                            } else if v.snapshot.session_pending.is_some() {
+                                v.speech_queue.finish_for_confirmation();
+                                None
                             } else {
                                 v.speech_queue
                                     .update(&speech.text, speech.done)
