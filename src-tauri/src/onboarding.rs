@@ -78,22 +78,26 @@ fn browser_url(raw: &str) -> Result<reqwest::Url, String> {
 }
 async fn open_browser(raw: &str) -> Result<(), String> {
     let url = browser_url(raw)?;
+    launch_browser(url.as_str()).await
+}
+
+async fn launch_browser(url: &str) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut c = tokio::process::Command::new("/usr/bin/open");
-        c.arg(url.as_str());
+        c.arg(url);
         c
     };
     #[cfg(target_os = "linux")]
     let mut command = {
         let mut c = tokio::process::Command::new("xdg-open");
-        c.arg(url.as_str());
+        c.arg(url);
         c
     };
     #[cfg(windows)]
     let mut command = {
         let mut c = tokio::process::Command::new("rundll32.exe");
-        c.args(["url.dll,FileProtocolHandler", url.as_str()])
+        c.args(["url.dll,FileProtocolHandler", url])
             .creation_flags(0x08000000);
         c
     };
@@ -111,6 +115,36 @@ async fn open_browser(raw: &str) -> Result<(), String> {
         Err("Could not open your browser. Check your default browser and retry.".into())
     }
 }
+fn install_status(windows: bool, found: bool, guide_opened: bool) -> Value {
+    let (label, message) = match (windows, found, guide_opened) {
+        (true, _, true) => (
+            "Open Windows install guide",
+            "Follow OpenAI’s Windows instructions to install the Codex CLI. Then return here and choose Check again.",
+        ),
+        (true, true, false) => (
+            "Open Windows install guide",
+            "notdot found Codex, but it didn’t start. Repair or update the Codex CLI using OpenAI’s Windows guide, then choose Check again.",
+        ),
+        (true, false, false) => (
+            "Open Windows install guide",
+            "notdot needs the Codex CLI on Windows, even if ChatGPT is already installed. Open the Windows install guide, then choose Check again.",
+        ),
+        (false, _, true) => (
+            "Get Codex",
+            "Install Codex from the official page in your browser, then choose Check again.",
+        ),
+        (false, true, false) => (
+            "Get Codex",
+            "notdot found Codex, but it didn’t start. Check your existing installation, then choose Check again.",
+        ),
+        (false, false, false) => (
+            "Get Codex",
+            "notdot couldn’t find Codex. Choose Get Codex, then Check again after installing it.",
+        ),
+    };
+    json!({"stage":"install","install_label":label,"message":message})
+}
+
 #[tauri::command]
 pub async fn setup_codex(
     app: tauri::AppHandle,
@@ -191,10 +225,13 @@ pub async fn setup_codex(
         );
     }
     if action == "install" {
-        open_browser("https://learn.chatgpt.com/docs/quickstart").await?;
-        return Ok(
-            json!({"stage":"install","message":"Install Codex from the official page in your browser, then choose Check again. You can use the desktop app or native command-line tool."}),
-        );
+        if cfg!(windows) {
+            launch_browser("https://github.com/openai/codex#installing-and-running-codex-cli")
+                .await?;
+        } else {
+            open_browser("https://learn.chatgpt.com/docs/quickstart").await?;
+        }
+        return Ok(install_status(cfg!(windows), false, true));
     }
     if auth.expire().await || state.setup.expired_notice.swap(false, Ordering::Relaxed) {
         return Ok(
@@ -232,17 +269,12 @@ pub async fn setup_codex(
         }
     }
     if auth.bridge.is_none() {
-        match tokio::time::timeout(
-            Duration::from_secs(15),
-            Bridge::connect(&startup::runtime()),
-        )
-        .await
-        {
-            Ok(Ok(b)) => auth.bridge = Some(b),
+        let runtime = startup::runtime();
+        match tokio::time::timeout(Duration::from_secs(15), Bridge::connect(&runtime)).await {
+            Ok(Ok(bridge)) => auth.bridge = Some(bridge),
             _ => {
-                return Ok(
-                    json!({"stage":"install","message":"Codex could not be started. Install it, or check your existing installation, then try again."}),
-                );
+                let found = notdot_core::bridge::runtime_available(&runtime);
+                return Ok(install_status(cfg!(windows), found, false));
             }
         }
     }
@@ -396,6 +428,50 @@ mod tests {
             assert!(!account_connected(&value));
         }
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires a clean Windows user profile and the official standalone Codex CLI"]
+    async fn windows_installed_codex_can_connect_signed_out() {
+        assert!(std::env::var_os("NOTDOT_CODEX_BIN").is_none());
+        let expected = std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap())
+            .join("Programs/OpenAI/Codex/bin/codex.exe");
+        let runtime = startup::runtime();
+        assert_eq!(runtime, expected);
+        let bridge = tokio::time::timeout(Duration::from_secs(15), Bridge::connect(&runtime))
+            .await
+            .expect("Codex startup timed out")
+            .expect("official Codex must start from a GUI-discovered path");
+        let account = tokio::time::timeout(
+            Duration::from_secs(15),
+            bridge.call("account/read", json!({"refreshToken":false})),
+        )
+        .await
+        .expect("Codex account status timed out")
+        .expect("Codex must provide account status");
+        assert_eq!(account["requiresOpenaiAuth"], true);
+        assert!(!account_connected(&account));
+        bridge.shutdown().await;
+    }
+
+    #[test]
+    fn windows_setup_guides_missing_and_broken_installs_without_a_path() {
+        let missing = install_status(true, false, false);
+        let broken = install_status(true, true, false);
+        let opened = install_status(true, false, true);
+        assert!(
+            missing["message"]
+                .as_str()
+                .unwrap()
+                .contains("already installed")
+        );
+        assert!(broken["message"].as_str().unwrap().contains("found Codex"));
+        assert!(opened["message"].as_str().unwrap().contains("Check again"));
+        for state in [missing, broken, opened] {
+            assert_eq!(state["stage"], "install");
+            assert_eq!(state["install_label"], "Open Windows install guide");
+        }
+    }
+
     #[test]
     fn browser_handoff_only_opens_expected_https_hosts() {
         for s in [

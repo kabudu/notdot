@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- **Mobile foundations.** Experimental paired-phone connections with tap to talk (spoken replies from your computer), private notes, saved permissions and verified approvals for sensitive actions.
+
 ## [0.8.2] - 2026-11-22
 
 Ask your own notdot companion to look up current information, work in a separate browser or use approved Mac apps.

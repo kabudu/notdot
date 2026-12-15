@@ -64,7 +64,7 @@ async fn missing_runtime_reports_setup_instead_of_a_pipe_error() {
         Err(error) => error,
     };
     assert!(error.contains("Codex runtime was not found"));
-    assert!(error.contains("NOTDOT_CODEX_BIN"));
+    assert!(error.contains("Open notdot Setup"));
     assert!(!error.contains("pipe"));
 }
 

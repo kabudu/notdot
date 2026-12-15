@@ -24,9 +24,13 @@ pub fn runtime() -> PathBuf {
         return path.into();
     }
     #[cfg(windows)]
-    if let Some(root) = std::env::var_os("LOCALAPPDATA")
-        && let Some(path) = windows_standalone_runtime(std::path::Path::new(&root))
-    {
+    if let Some(path) = windows_standalone_runtime(
+        env_directory("LOCALAPPDATA").as_deref(),
+        env_directory("CODEX_INSTALL_DIR").as_deref(),
+        env_directory("CODEX_HOME")
+            .or_else(|| env_directory("USERPROFILE").map(|home| home.join(".codex")))
+            .as_deref(),
+    ) {
         return path;
     }
     #[cfg(target_os = "macos")]
@@ -67,15 +71,28 @@ pub fn runtime() -> PathBuf {
     }
     PathBuf::from(if cfg!(windows) { "codex.exe" } else { "codex" })
 }
+#[cfg(windows)]
+fn env_directory(name: &str) -> Option<PathBuf> {
+    std::env::var_os(name)
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+}
+
 #[cfg(any(windows, test))]
-fn windows_standalone_runtime(local_appdata: &std::path::Path) -> Option<PathBuf> {
-    let path = local_appdata
-        .join("Programs")
-        .join("OpenAI")
-        .join("Codex")
-        .join("bin")
-        .join("codex.exe");
-    path.is_file().then_some(path)
+fn windows_standalone_runtime(
+    local_appdata: Option<&std::path::Path>,
+    custom_bin: Option<&std::path::Path>,
+    codex_home: Option<&std::path::Path>,
+) -> Option<PathBuf> {
+    [
+        custom_bin.map(|bin| bin.join("codex.exe")),
+        local_appdata.map(|root| root.join("Programs/OpenAI/Codex/bin/codex.exe")),
+        codex_home.map(|root| root.join("packages/standalone/current/bin/codex.exe")),
+        codex_home.map(|root| root.join("packages/standalone/current/codex.exe")),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|path| path.is_file())
 }
 pub fn desktop_running() -> bool {
     let mut system = sysinfo::System::new();
@@ -129,13 +146,38 @@ mod runtime_tests {
     #[test]
     fn gui_launch_discovers_standalone_native_runtime_without_shell_path_or_cmd_shim() {
         let temp = tempfile::tempdir().unwrap();
-        assert!(super::windows_standalone_runtime(temp.path()).is_none());
+        assert!(super::windows_standalone_runtime(Some(temp.path()), None, None).is_none());
         let bin = temp.path().join("Programs/OpenAI/Codex/bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(bin.join("codex.cmd"), "synthetic shim").unwrap();
-        assert!(super::windows_standalone_runtime(temp.path()).is_none());
+        assert!(super::windows_standalone_runtime(Some(temp.path()), None, None).is_none());
         let exe = bin.join("codex.exe");
         std::fs::write(&exe, "synthetic native runtime").unwrap();
-        assert_eq!(super::windows_standalone_runtime(temp.path()), Some(exe));
+        assert_eq!(
+            super::windows_standalone_runtime(Some(temp.path()), None, None),
+            Some(exe)
+        );
+    }
+    #[test]
+    fn finds_official_custom_and_managed_installs_and_rechecks_after_installation() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("codex-home");
+        let custom = temp.path().join("custom-bin");
+        let discover = || super::windows_standalone_runtime(None, Some(&custom), Some(&home));
+        assert!(discover().is_none());
+
+        let current = home.join("packages/standalone/current");
+        let legacy = current.join("codex.exe");
+        let managed = current.join("bin/codex.exe");
+        std::fs::create_dir_all(managed.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "legacy").unwrap();
+        assert_eq!(discover(), Some(legacy));
+        std::fs::write(&managed, "managed").unwrap();
+        assert_eq!(discover(), Some(managed));
+
+        std::fs::create_dir_all(&custom).unwrap();
+        let launcher = custom.join("codex.exe");
+        std::fs::write(&launcher, "launcher").unwrap();
+        assert_eq!(discover(), Some(launcher));
     }
 }

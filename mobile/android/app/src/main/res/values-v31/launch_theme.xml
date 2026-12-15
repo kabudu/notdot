@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="NotdotStartupTheme" parent="NotdotStartupBase">
+        <item name="android:windowSplashScreenBackground">@color/notdot_launch_background</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/notdot_launch_orb</item>
+    </style>
+</resources>

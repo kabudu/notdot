@@ -62,9 +62,9 @@ class Accessibility(unittest.TestCase):
 
     def test_settings_are_native_disclosures_and_intelligence_has_no_visible_selects(self):
         sections=[a for t,a in self.markup.tags if t=='details' and 'settings-section' in a.get('class','').split()]
-        self.assertEqual(len(sections),14)
+        self.assertEqual(len(sections),15)
         ids={a.get('id') for a in sections}
-        self.assertTrue({'voice-notes-section','backup-section','web-section'}<=ids)
+        self.assertTrue({'voice-notes-section','backup-section','phones-section','web-section'}<=ids)
         self.assertTrue(any(a.get("id")=="session-section" for a in sections))
         self.assertTrue(all('open' not in a for a in sections))
         for ident in ('model','effort'):
@@ -164,7 +164,7 @@ class Accessibility(unittest.TestCase):
         self.assertIn('autofocus',controls['update-panel-close'][1])
 
     def test_update_menu_opens_the_panel_not_settings(self):
-        ui=(ROOT/'crates/notdot-orb/src/lib.rs').read_text()
+        ui=(ROOT/'crates/notdot-orb/src/app.rs').read_text()
         handler=ui.split('"notdot-updates", move |_| {',1)[1].split('});',1)[0]
         self.assertIn('update_panel::open',handler)
         self.assertNotIn('open_panel',handler)

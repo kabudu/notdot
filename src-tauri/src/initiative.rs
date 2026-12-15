@@ -1,5 +1,5 @@
 use super::AppState;
-use chrono::{Local, Timelike};
+use chrono::{Local, TimeZone, Timelike};
 use notdot_core::initiative::{Behaviour, Entry, Journal};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -121,6 +121,7 @@ impl Initiative {
                 delivered_today: j.delivered_today,
                 last_delivery: j.last_delivery,
                 last_entry: j.last_entry.clone(),
+                standing_instruction: None,
             };
             &filtered
         };
@@ -171,16 +172,31 @@ impl Initiative {
         };
         let mut journal = self.journal.lock().await;
         let mut updated = journal.clone();
+        let mut entry = entry;
+        if entry
+            .task
+            .as_ref()
+            .is_some_and(|t| t.activity == notdot_core::task_awareness::Activity::Finished)
+        {
+            for watch in updated.entries.iter_mut().filter(|watch| {
+                !watch.dismissed
+                    && watch.expires > time
+                    && watch.source.strip_prefix("watch:") == Some(entry.key.as_str())
+            }) {
+                entry.permitted = true;
+                watch.dismissed = true;
+            }
+        }
         if let Some(previous) = updated.entries.iter_mut().find(|e| {
             e.key == entry.key
                 && e.expires > time
-                && e.task
-                    .as_ref()
-                    .is_some_and(|t| t.activity == notdot_core::task_awareness::Activity::Attention)
-                && entry
-                    .task
-                    .as_ref()
-                    .is_some_and(|t| t.activity == notdot_core::task_awareness::Activity::Finished)
+                && e.task.as_ref().is_some_and(|t| {
+                    t.activity == notdot_core::task_awareness::Activity::Working
+                        || t.activity == notdot_core::task_awareness::Activity::Attention
+                            && entry.task.as_ref().is_some_and(|next| {
+                                next.activity == notdot_core::task_awareness::Activity::Finished
+                            })
+                })
         }) {
             // A terminal result replaces the earlier attention notice. Preserve
             // acknowledgement and identity; duplicate terminal events remain no-ops.
@@ -199,10 +215,220 @@ impl Initiative {
         Ok(())
     }
 
+    pub async fn record_accepted(
+        &self,
+        task: notdot_core::task_awareness::Task,
+        origin: notdot_core::chat_tools::ChatPolicy,
+    ) -> Result<(), String> {
+        let mut journal = self.journal.lock().await;
+        let time = now();
+        let mut changed = journal.clone();
+        changed.insert(
+            Entry {
+                id: uuid::Uuid::new_v4().to_string(),
+                key: task.key.clone(),
+                source: task.key.clone(),
+                evidence: "Codex accepted this turn.".into(),
+                message: task.description(),
+                created: time,
+                due: time,
+                expires: time + 7 * 86400,
+                permitted: false,
+                delivered: true,
+                dismissed: false,
+                profile_origin: Some(origin),
+                task: Some(task),
+            },
+            time,
+        )?;
+        if changed != *journal {
+            self.save(&changed).await?;
+            *journal = changed;
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "phones")]
+    pub async fn phone_tasks(
+        &self,
+        profile: &notdot_core::profiles::ProfileId,
+        roster: &notdot_core::profiles::Roster,
+        live: Vec<notdot_core::task_awareness::Task>,
+    ) -> (
+        notdot_core::task_awareness::Awareness,
+        Vec<serde_json::Value>,
+        Vec<serde_json::Value>,
+    ) {
+        use notdot_core::task_awareness::Activity;
+        let journal = self.journal.lock().await;
+        let time = now();
+        let mut entries: Vec<_> = journal
+            .entries
+            .iter()
+            .rev()
+            .filter(|e| {
+                !e.dismissed
+                    && e.expires > time
+                    && e.profile_origin
+                        .as_ref()
+                        .is_none_or(|origin| &origin.turn.profile == profile)
+                    && e.origin_allowed_with(roster)
+            })
+            .collect();
+        entries.sort_by_key(|entry| std::cmp::Reverse(entry.created));
+        let mut tasks = live.clone();
+        let mut rows: Vec<_> = live
+            .iter()
+            .map(|task| {
+                let entry = entries.iter().copied().find(|entry| entry.key == task.key);
+                (task, entry, true)
+            })
+            .collect();
+        for entry in &entries {
+            let Some(task) = entry.task.as_ref() else {
+                continue;
+            };
+            if !live.iter().any(|known| known.key == task.key) {
+                if entry.task_cue(time).is_some()
+                    || (task.activity == Activity::Finished
+                        && task.outcome == Outcome::Success
+                        && time < entry.created.saturating_add(30))
+                {
+                    tasks.push(task.clone());
+                }
+                rows.push((task, Some(*entry), false));
+            }
+        }
+        use notdot_core::task_awareness::Outcome;
+        rows.sort_by_key(
+            |(task, _, live)| match (&task.activity, task.outcome, live) {
+                (Activity::Attention, _, _) => 0,
+                (Activity::Working, _, true) => 1,
+                (Activity::Working, _, false) => 2,
+                (Activity::Finished, Outcome::Success, _) => 4,
+                (Activity::Finished, _, _) => 3,
+            },
+        );
+        let receipts = rows
+            .into_iter()
+            .take(20)
+            .map(|(task, entry, live)| task_receipt(task, entry, live))
+            .collect();
+        let checkins = entries
+            .iter()
+            .filter(|entry| {
+                !entry.delivered
+                    && (entry.source.starts_with("watch:")
+                        || entry.source == "Explicit spoken reminder")
+            })
+            .take(12)
+            .map(|entry| {
+                let watch = entry.source.strip_prefix("watch:");
+                let detail = if watch.is_some_and(|key| !live.iter().any(|task| task.key == key)) {
+                    format!("{} · Waiting for a status update from Codex", entry.message)
+                } else {
+                    entry.message.clone()
+                };
+                serde_json::json!({
+                    "message": notdot_core::task_awareness::clean(&detail, 300),
+                    "due": if watch.is_some() { None } else { Some(entry.due) },
+                })
+            })
+            .collect();
+        (
+            notdot_core::task_awareness::Awareness::new(tasks),
+            receipts,
+            checkins,
+        )
+    }
+
+    #[cfg(feature = "phones")]
+    pub async fn task_chat(
+        &self,
+        profile: &notdot_core::profiles::ProfileId,
+        key: &str,
+        live: &[notdot_core::task_awareness::Task],
+    ) -> Option<uuid::Uuid> {
+        let j = self.journal.lock().await;
+        let known = live.iter().any(|task| task.key == key)
+            || j.entries.iter().any(|entry| {
+                entry.key == key
+                    && !entry.dismissed
+                    && entry.task.is_some()
+                    && entry.expires > now()
+                    && visible_to(entry, profile)
+            });
+        if !known {
+            return None;
+        }
+        let (thread, _) = key.strip_prefix("task:")?.split_once(':')?;
+        uuid::Uuid::parse_str(thread).ok()
+    }
+
+    pub async fn standing_instruction(&self) -> Option<String> {
+        self.journal.lock().await.standing_instruction.clone()
+    }
+
+    pub async fn standing_command(&self, text: &str, can_edit: bool) -> Option<String> {
+        let text = text.trim();
+        let command = text.trim_end_matches(['.', '?']).to_ascii_lowercase();
+        if command == "read my standing instruction" {
+            if !can_edit {
+                return Some("Use your own profile to read standing instructions.".into());
+            }
+            return Some(
+                self.standing_instruction()
+                    .await
+                    .unwrap_or_else(|| "You have no standing instruction.".into()),
+            );
+        }
+        let new = if command == "clear my standing instruction" {
+            None
+        } else {
+            let prefix = "save my standing instruction";
+            let rest = command.strip_prefix(prefix)?;
+            if !rest.is_empty() && !rest.starts_with([' ', ':', ',', '.']) {
+                return None;
+            }
+            let value = text[prefix.len()..]
+                .trim_start_matches([' ', ':', ',', '.'])
+                .trim();
+            let value = if value
+                .get(..3)
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case("to "))
+            {
+                value[3..].trim_start()
+            } else {
+                value
+            };
+            if value.is_empty() || value.len() > 500 || value.chars().any(char::is_control) {
+                return Some(
+                    "Say save my standing instruction, followed by one short instruction.".into(),
+                );
+            }
+            Some(value.to_owned())
+        };
+        if !can_edit {
+            return Some("Use your own profile to change standing instructions.".into());
+        }
+        let mut j = self.journal.lock().await;
+        let mut changed = j.clone();
+        changed.standing_instruction = new.clone();
+        if let Err(error) = self.save(&changed).await {
+            return Some(error);
+        }
+        *j = changed;
+        Some(new.map_or_else(
+            || "Standing instruction cleared.".into(),
+            |value| format!("Saved for your conversations: {value}"),
+        ))
+    }
+
     pub async fn task_command(
         &self,
         text: &str,
-        live: Vec<notdot_core::task_awareness::Task>,
+        live: impl std::future::Future<Output = Vec<notdot_core::task_awareness::Task>>,
+        policy: Option<&notdot_core::chat_tools::ChatPolicy>,
     ) -> Option<String> {
         let request = text
             .trim()
@@ -210,6 +436,122 @@ impl Initiative {
             .to_lowercase()
             .replace('’', "'");
         let request = request.strip_prefix("please ").unwrap_or(&request);
+        let task_only = request == "stop my task check-ins";
+        if task_only || matches!(request, "cancel my check-ins" | "stop my check-ins") {
+            let mut journal = self.journal.lock().await;
+            let mut changed = journal.clone();
+            for entry in &mut changed.entries {
+                if !entry.delivered
+                    && (entry.source.starts_with("watch:")
+                        || (!task_only && entry.source == "Explicit spoken reminder"))
+                {
+                    entry.dismissed = true;
+                }
+            }
+            if changed != *journal {
+                if let Err(error) = self.save(&changed).await {
+                    return Some(error);
+                }
+                *journal = changed;
+            }
+            return Some(
+                if task_only {
+                    "Task check-ins stopped."
+                } else {
+                    "Pending check-ins and reminders cancelled."
+                }
+                .into(),
+            );
+        }
+        if let Some(target) = request.strip_prefix("tell me when ").and_then(|text| {
+            [" finishes", " is done", " finish"]
+                .iter()
+                .find_map(|suffix| text.strip_suffix(suffix))
+        }) {
+            use notdot_core::task_awareness::Activity;
+            let live = live.await;
+            let mut matched = live.iter().filter(|task| {
+                !target.trim().is_empty()
+                    && task.activity != Activity::Finished
+                    && !task.key.ends_with(":unconfirmed")
+                    && (target == "this task" || task.title.to_lowercase().contains(target))
+            });
+            let Some(task) = matched.next().filter(|_| matched.next().is_none()) else {
+                return Some("Name one running Codex chat for the check-in.".into());
+            };
+            if let Some(policy) = policy {
+                let thread = task
+                    .key
+                    .strip_prefix("task:")
+                    .and_then(|key| key.split_once(':'))
+                    .map(|(id, _)| id);
+                if thread.is_none_or(|id| {
+                    policy
+                        .check(id, notdot_core::profiles::ChatOp::Read)
+                        .is_err()
+                }) {
+                    return Some("That chat is unavailable for a check-in.".into());
+                }
+            }
+            let time = now();
+            let source = format!("watch:{}", task.key);
+            let mut journal = self.journal.lock().await;
+            if journal.entries.iter().any(|entry| {
+                entry.key == task.key
+                    && entry.expires > time
+                    && entry
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| task.activity == Activity::Finished)
+            }) {
+                return Some(
+                    "That task has already finished. Ask for your task updates to hear the result."
+                        .into(),
+                );
+            }
+            if journal
+                .entries
+                .iter()
+                .any(|entry| entry.source == source && !entry.dismissed && entry.expires > time)
+            {
+                return Some(format!("I’m already watching {}.", task.title));
+            }
+            let mut changed = journal.clone();
+            let id = uuid::Uuid::new_v4().to_string();
+            let result = async {
+                changed.insert(
+                    Entry {
+                        key: id.clone(),
+                        id,
+                        source,
+                        message: format!("When {} finishes", task.title),
+                        evidence: "Explicit task check-in".into(),
+                        created: time,
+                        due: time + 7 * 86400,
+                        expires: time + 8 * 86400,
+                        permitted: false,
+                        delivered: false,
+                        dismissed: false,
+                        profile_origin: policy.cloned(),
+                        task: None,
+                    },
+                    time,
+                )?;
+                self.save(&changed).await?;
+                *journal = changed;
+                Ok(())
+            }
+            .await;
+            return Some(result.map_or_else(
+                |error| error,
+                |()| {
+                    format!(
+                        "I’ll check in when {} finishes, respecting quiet hours.",
+                        task.title
+                    )
+                },
+            ));
+        }
         let filter = match request {
             "what needs me" | "what needs my attention" | "which tasks need me" => 1,
             "what's still running"
@@ -226,8 +568,8 @@ impl Initiative {
             | "dismiss my task updates" => 3,
             _ => return None,
         };
-        let mut journal = self.journal.lock().await;
         if filter == 3 {
+            let mut journal = self.journal.lock().await;
             let mut updated = journal.clone();
             for entry in &mut updated.entries {
                 if entry.task.is_some() {
@@ -242,14 +584,17 @@ impl Initiative {
                 Err(e) => e,
             });
         }
-        let mut tasks = live;
+        let mut tasks = live.await;
+        let journal = self.journal.lock().await;
         for task in journal
             .entries
             .iter()
             .filter(|e| !e.dismissed && e.expires > now() && e.origin_allowed())
             .filter_map(|e| e.task.clone())
         {
-            if !tasks.iter().any(|t| t.key == task.key) {
+            if task.activity != notdot_core::task_awareness::Activity::Working
+                && !tasks.iter().any(|t| t.key == task.key)
+            {
                 tasks.push(task);
             }
         }
@@ -274,6 +619,10 @@ impl Initiative {
                             && !entry.dismissed
                             && entry.expires > now()
                             && entry.origin_allowed()
+                            && entry
+                                .task
+                                .as_ref()
+                                .is_some_and(|saved| saved.activity == task.activity)
                     })
                     .map_or_else(|| task.description(), |entry| entry.message.clone())
             })
@@ -325,7 +674,32 @@ impl Initiative {
                 messages.join(". ")
             });
         }
-        let result = notdot_core::initiative::reminder(text, now())?;
+        let trimmed = text.trim();
+        let tomorrow = [
+            "check in tomorrow morning about ",
+            "remind me tomorrow morning to ",
+        ]
+        .iter()
+        .find_map(|prefix| {
+            trimmed
+                .to_ascii_lowercase()
+                .starts_with(prefix)
+                .then(|| &trimmed[prefix.len()..])
+        });
+        let result = if let Some(subject) = tomorrow {
+            let local = Local::now();
+            local
+                .date_naive()
+                .succ_opt()
+                .and_then(|date| date.and_hms_opt(9, 0, 0))
+                .and_then(|time| Local.from_local_datetime(&time).single())
+                .and_then(|time| u64::try_from(time.timestamp()).ok())
+                .filter(|_| !subject.trim().is_empty() && subject.len() <= 900)
+                .map(|due| (format!("Reminder: {}", subject.trim()), due))
+                .ok_or_else(|| "Say what to remind you about tomorrow morning.".into())
+        } else {
+            notdot_core::initiative::reminder(text, now())?
+        };
         let (message, due) = match result {
             Ok(r) => r,
             Err(e) => return Some(e),
@@ -348,9 +722,47 @@ impl Initiative {
                 task: None,
             })
             .await;
-        Some(match result { Err(e)=>e,Ok(())=>match behaviour { Behaviour::Reactive=>"Reminder saved. Automatic announcements are off in Reactive mode; choose Suggestions or Proactive in Settings to surface it.".into(),Behaviour::Suggestions=>"Reminder saved. It will appear silently on the orb when due. Proactive mode is needed for a spoken reminder.".into(),Behaviour::Proactive=>"Reminder saved. I'll announce it when you're idle, respecting your quiet hours and frequency limits.".into() } })
+        let saved = if tomorrow.is_some() {
+            "Reminder saved for tomorrow at 9 am."
+        } else {
+            "Reminder saved."
+        };
+        let delivery = match behaviour {
+            Behaviour::Reactive => "Automatic announcements are off in Reactive mode.",
+            Behaviour::Suggestions => "It will appear silently on the orb when due.",
+            Behaviour::Proactive => "I’ll announce it when you’re idle, respecting quiet hours.",
+        };
+        Some(result.map_or_else(|error| error, |()| format!("{saved} {delivery}")))
     }
 }
+#[cfg(feature = "phones")]
+fn task_receipt(
+    task: &notdot_core::task_awareness::Task,
+    entry: Option<&Entry>,
+    live: bool,
+) -> serde_json::Value {
+    use notdot_core::task_awareness::{Activity, Outcome};
+    let (status, detail) = match (&task.activity, task.outcome) {
+        (Activity::Working, _) if !live || task.key.ends_with(":unconfirmed") => (
+            "Needs checking",
+            "The current state could not be confirmed. Check the chat before sending again.".into(),
+        ),
+        (Activity::Working, _) => ("Working", "Codex accepted this task.".into()),
+        (Activity::Attention, _) => ("Needs you", task.description()),
+        (Activity::Finished, Outcome::Success) => ("Reported complete", task.description()),
+        (Activity::Finished, Outcome::Partial) => ("Partly complete", task.description()),
+        (Activity::Finished, Outcome::Failed) => ("Failed", task.description()),
+        (Activity::Finished, Outcome::Unverified) => ("Unverified", task.description()),
+    };
+    serde_json::json!({
+        "key":task.key,"title":task.title,"status":status,
+        "detail":entry.filter(|e| task.activity != Activity::Working && e.task.as_ref().is_some_and(|saved| saved.activity == task.activity)).map_or(detail, |e| e.message.clone()),
+        "shareable": task.activity == Activity::Finished,
+        "openable": task.key.strip_prefix("task:").and_then(|key| key.split_once(':'))
+            .is_some_and(|(thread, _)| uuid::Uuid::parse_str(thread).is_ok()),
+    })
+}
+
 #[tauri::command]
 pub async fn followups(state: State<'_, Arc<AppState>>) -> Result<Vec<Entry>, String> {
     let context = state.context();
@@ -707,6 +1119,254 @@ mod tests {
         assert!(!visible_to(&entry, &ProfileId::random()));
     }
 
+    #[cfg(feature = "phones")]
+    #[tokio::test]
+    async fn a_phone_check_in_stops_exposing_a_chat_after_access_is_revoked() {
+        use notdot_core::{
+            chat_tools::ChatPolicy,
+            profiles::{Actor, ChatAccess, Role, Roster, TurnLock},
+            task_awareness::{Activity, Outcome, Task},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let roster_path = dir.path().join("profiles.json");
+        let mut roster = Roster::new("Owner").unwrap();
+        let member = roster.add_member(&Actor::LocalDevice, "Member").unwrap();
+        let thread = uuid::Uuid::new_v4().to_string();
+        roster
+            .grant_chat(&Actor::LocalDevice, &thread, &member, ChatAccess::Read)
+            .unwrap();
+        roster.save(&roster_path).unwrap();
+        let service = Initiative::open(dir.path().join("updates.json")).unwrap();
+        let policy = ChatPolicy {
+            roster_path: roster_path.clone(),
+            turn: TurnLock {
+                capture_token: "test".into(),
+                profile: member.clone(),
+                role: Role::Member,
+                epoch: roster.profile(&member).unwrap().epoch,
+                open_fallback: false,
+            },
+            global_mode: notdot_core::session_control::Mode::ReadOnly,
+            companion_thread: None,
+        };
+        let active = Task {
+            key: format!("task:{thread}:1"),
+            title: "Private chat".into(),
+            activity: Activity::Working,
+            outcome: Outcome::Unverified,
+            attention: None,
+        };
+        let reply = service
+            .task_command(
+                "Tell me when private chat finishes",
+                std::future::ready(vec![active]),
+                Some(&policy),
+            )
+            .await;
+        assert!(reply.unwrap().contains("quiet hours"));
+        assert_eq!(
+            service.phone_tasks(&member, &roster, vec![]).await.2.len(),
+            1
+        );
+        roster
+            .revoke_chat(&Actor::LocalDevice, &thread, &member)
+            .unwrap();
+        roster.save(&roster_path).unwrap();
+        assert!(
+            service
+                .phone_tasks(&member, &roster, vec![])
+                .await
+                .2
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn ordinary_conversation_does_not_load_task_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Initiative::open(dir.path().join("updates.json")).unwrap();
+        assert!(
+            service
+                .task_command(
+                    "What is the weather like?",
+                    async { panic!("task state loaded") },
+                    None
+                )
+                .await
+                .is_none()
+        );
+        assert!(
+            service
+                .standing_command("Save my standing instructional document", true)
+                .await
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn watched_result_survives_restart_and_waits_for_quiet_hours() {
+        use notdot_core::{session_runtime::Completion, task_awareness::Activity};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let journal = Initiative::open(path.clone()).unwrap();
+        let mut completion = Completion {
+            thread_id: uuid::Uuid::new_v4().to_string(),
+            turn_id: "1".into(),
+            title: "Garden plan".into(),
+            status: "completed".into(),
+            summary: "Drafted the plans.".into(),
+            report: None,
+            announce: false,
+            origin: None,
+        };
+        let active = notdot_core::task_awareness::Task {
+            activity: Activity::Working,
+            ..completion.task()
+        };
+        let watch = journal
+            .task_command(
+                "Tell me when Garden plan finishes",
+                std::future::ready(vec![active.clone()]),
+                None,
+            )
+            .await;
+        assert!(watch.unwrap().contains("quiet hours"));
+        let duplicate = journal
+            .task_command(
+                "Tell me when Garden plan finishes",
+                std::future::ready(vec![active]),
+                None,
+            )
+            .await;
+        assert!(duplicate.unwrap().contains("already watching"));
+        drop(journal);
+
+        let journal = Initiative::open(path).unwrap();
+        let other = Completion {
+            turn_id: "2".into(),
+            ..completion.clone()
+        };
+        journal.task_completed(&other).await.unwrap();
+        completion.status = "approval_required".into();
+        journal.task_completed(&completion).await.unwrap();
+        assert!(
+            journal
+                .journal
+                .lock()
+                .await
+                .entries
+                .iter()
+                .any(|entry| entry.source.starts_with("watch:") && !entry.dismissed)
+        );
+        completion.status = "completed".into();
+        journal.task_completed(&completion).await.unwrap();
+        journal.task_completed(&completion).await.unwrap();
+        let saved = journal.journal.lock().await;
+        let key = completion.key();
+        assert_eq!(
+            saved
+                .entries
+                .iter()
+                .filter(|entry| entry.key == key)
+                .count(),
+            1
+        );
+        let policy = notdot_core::initiative::Policy {
+            quiet_start: 60,
+            quiet_end: 120,
+            ..Default::default()
+        };
+        let time = now();
+        assert!(saved.next(&policy, time, "today", 90).is_none());
+        assert_eq!(saved.next(&policy, time, "today", 150).unwrap().key, key);
+    }
+
+    #[cfg(feature = "phones")]
+    #[tokio::test]
+    async fn stale_receipt_survives_restart_without_a_live_cue_or_cross_profile_handoff() {
+        use notdot_core::{
+            chat_tools::ChatPolicy,
+            profiles::{Role, Roster, TurnLock},
+            task_awareness::{Activity, Outcome, Task},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let roster_path = dir.path().join("profiles.json");
+        let roster = Roster::new("Owner").unwrap();
+        roster.save(&roster_path).unwrap();
+        let profile = roster.owner().clone();
+        let journal_path = dir.path().join("updates.json");
+        let service = Initiative::open(journal_path.clone()).unwrap();
+        let thread = uuid::Uuid::new_v4();
+        let key = format!("task:{thread}:1");
+        service
+            .record_accepted(
+                Task {
+                    key: key.clone(),
+                    title: "Garden plan".into(),
+                    activity: Activity::Working,
+                    outcome: Outcome::Unverified,
+                    attention: None,
+                },
+                ChatPolicy {
+                    roster_path,
+                    turn: TurnLock {
+                        capture_token: "test".into(),
+                        profile: profile.clone(),
+                        role: Role::Owner,
+                        epoch: 0,
+                        open_fallback: false,
+                    },
+                    global_mode: notdot_core::session_control::Mode::ReadOnly,
+                    companion_thread: None,
+                },
+            )
+            .await
+            .unwrap();
+        drop(service);
+        let service = Initiative::open(journal_path).unwrap();
+        let (summary, receipts, _) = service.phone_tasks(&profile, &roster, vec![]).await;
+        assert_eq!(summary.cue, "none");
+        assert_eq!(receipts[0]["status"], "Needs checking");
+        assert_eq!(service.task_chat(&profile, &key, &[]).await, Some(thread));
+        let another = notdot_core::profiles::ProfileId::random();
+        assert!(
+            service
+                .phone_tasks(&another, &roster, vec![])
+                .await
+                .1
+                .is_empty()
+        );
+        assert!(service.task_chat(&another, &key, &[]).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn standing_instruction_is_private_editable_and_durable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("owner.json");
+        let journal = Initiative::open(path.clone()).unwrap();
+        journal
+            .standing_command("Save my standing instruction to keep answers brief", true)
+            .await
+            .unwrap();
+        journal
+            .standing_command("Clear my standing instruction", false)
+            .await
+            .unwrap();
+        drop(journal);
+        let journal = Initiative::open(path).unwrap();
+        assert_eq!(
+            journal.standing_instruction().await.as_deref(),
+            Some("keep answers brief")
+        );
+        let member = Initiative::open(dir.path().join("member.json")).unwrap();
+        assert!(member.standing_instruction().await.is_none());
+        journal
+            .standing_command("Clear my standing instruction", true)
+            .await
+            .unwrap();
+        assert!(journal.standing_instruction().await.is_none());
+    }
+
     #[test]
     fn ongoing_category_matches_complete_words_in_any_key_position() {
         for key in [
@@ -929,20 +1589,24 @@ mod task_completion_tests {
             attention: Some(notdot_core::task_awareness::Attention::Approval),
         };
         let running = restored
-            .task_command("Please what's still running?", vec![waiting])
+            .task_command(
+                "Please what's still running?",
+                std::future::ready(vec![waiting]),
+                None,
+            )
             .await
             .unwrap();
         assert!(running.contains("Appointment needs attention"));
         assert!(!running.contains("Draft"));
         assert!(
             restored
-                .task_command("What needs me?", vec![])
+                .task_command("What needs me?", std::future::ready(vec![]), None)
                 .await
                 .unwrap()
                 .contains("partly complete")
         );
         restored
-            .task_command("clear task updates", vec![])
+            .task_command("clear task updates", std::future::ready(vec![]), None)
             .await
             .unwrap();
         let restarted = Initiative::open(path).unwrap();

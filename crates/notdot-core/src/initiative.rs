@@ -70,12 +70,23 @@ impl Entry {
     /// delivery additionally binds this origin to the active profile context.
     pub fn origin_allowed(&self) -> bool {
         self.profile_origin.as_ref().is_none_or(|policy| {
-            if let Some(task) = self.source.strip_prefix("task:") {
+            policy
+                .roster()
+                .is_ok_and(|roster| self.origin_allowed_with(&roster))
+        })
+    }
+
+    pub fn origin_allowed_with(&self, roster: &crate::profiles::Roster) -> bool {
+        self.profile_origin.as_ref().is_none_or(|policy| {
+            let source = self.source.strip_prefix("watch:").unwrap_or(&self.source);
+            if let Some(task) = source.strip_prefix("task:") {
                 task.split_once(':').is_some_and(|(thread, _)| {
-                    policy.check(thread, crate::profiles::ChatOp::Read).is_ok()
+                    policy
+                        .check_with_roster(roster, thread, crate::profiles::ChatOp::Read)
+                        .is_ok()
                 })
             } else {
-                policy.roster().is_ok()
+                roster.validate_lock(&policy.turn).is_ok()
             }
         })
     }
@@ -90,6 +101,7 @@ impl Entry {
         self.task.as_ref().filter(|task| {
             !self.dismissed
                 && self.expires > now
+                && task.activity != crate::task_awareness::Activity::Working
                 && (task.activity != crate::task_awareness::Activity::Finished
                     || task.outcome != crate::task_awareness::Outcome::Success
                     || now < self.created.saturating_add(8))
@@ -104,6 +116,7 @@ pub struct Journal {
     pub delivered_today: u8,
     pub last_delivery: u64,
     pub last_entry: Option<String>,
+    pub standing_instruction: Option<String>,
 }
 impl Journal {
     pub fn insert(&mut self, entry: Entry, now: u64) -> Result<(), String> {
@@ -136,6 +149,7 @@ impl Journal {
                 !e.dismissed
                     && e.origin_allowed()
                     && !e.delivered
+                    && !e.source.starts_with("watch:")
                     && e.due <= now
                     && e.expires > now
                     && (policy.behaviour != Behaviour::Reactive || e.task_report())

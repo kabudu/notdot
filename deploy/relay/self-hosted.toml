@@ -1,0 +1,12 @@
+enable_relay = true
+http_bind_addr = "0.0.0.0:3340"
+enable_quic_addr_discovery = false
+enable_metrics = false
+
+# The environment supplies the one allowed code. The empty fallback denies
+# everyone if the server is started outside Compose without that variable.
+access.shared_token = []
+
+[limits.client.rx]
+bytes_per_second = 262144
+max_burst_bytes = 1048576

@@ -97,19 +97,31 @@ pub fn sensitive_label(label: &str) -> bool {
         "reset",
         "format",
     ];
-    let lower = label.to_lowercase();
+    let lower: String = label
+        .chars()
+        .filter(|&c| {
+            !directional_format(c)
+                && !matches!(
+                    c,
+                    '\u{00ad}' | '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}'
+                )
+        })
+        .flat_map(char::to_lowercase)
+        .collect();
     let words: Vec<&str> = lower
         .split(|c: char| !c.is_alphanumeric())
         .filter(|w| !w.is_empty())
         .collect();
-    let joined = words.join(" ");
-    WORDS.iter().any(|w| {
-        if w.contains(' ') {
-            joined.contains(w)
-        } else {
-            words.iter().any(|x| x == w)
-        }
+    WORDS.iter().any(|phrase| {
+        let count = phrase.split_whitespace().count();
+        words
+            .windows(count)
+            .any(|part| part.iter().copied().eq(phrase.split_whitespace()))
     })
+}
+
+fn directional_format(c: char) -> bool {
+    matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
 }
 
 /// Make untrusted page or app text safe to quote: no control characters, one
@@ -117,7 +129,7 @@ pub fn sensitive_label(label: &str) -> bool {
 pub fn clean(text: &str, max: usize) -> String {
     let mut out = String::new();
     let mut space = false;
-    for c in text.chars() {
+    for c in text.chars().filter(|&c| !directional_format(c)) {
         let c = if c.is_control() || c.is_whitespace() {
             ' '
         } else {
@@ -153,6 +165,7 @@ mod tests {
             "Place order",
             "SUBMIT",
             "Check out",
+            "Check\u{00ad} out",
         ] {
             assert!(sensitive_label(label), "{label}");
         }
@@ -164,6 +177,7 @@ mod tests {
             "Postcode",
             "Ordered list",
             "Resend-free counter",
+            "Assign info",
         ] {
             assert!(!sensitive_label(label), "{label}");
         }
@@ -173,5 +187,6 @@ mod tests {
         assert_eq!(clean("  a\n\nb\tc\u{7}d  ", 100), "a b c d");
         assert_eq!(clean("éééé", 2), "éé…");
         assert_eq!(clean("", 5), "");
+        assert_eq!(clean("Left\u{200e} to right", 100), "Left to right");
     }
 }

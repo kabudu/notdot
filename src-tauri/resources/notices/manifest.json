@@ -26,7 +26,7 @@
       "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
     }
   ],
-  "cargo_lock_sha256": "60e43e8ca73b82b124e5e15d1cbb6aafb8c025b6ce8ccd0553dabc1f9a314e8f",
+  "cargo_lock_sha256": "c80e386118c241443add1c7547628c53900b4775f611ca694b63e66b2620c217",
   "first_party_license": "Apache-2.0",
   "native_source_components": [
     {
@@ -11300,6 +11300,32 @@
       "version": "0.5.1"
     },
     {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.52.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "windows-sys",
+      "original_notices": [
+        "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b",
+        "c2cfccb812fe482101a8f04597dfc5a9991a6b2748266c47ac91b6a5aae15383"
+      ],
+      "repository": "https://github.com/microsoft/windows-rs",
+      "source": {
+        "archive_sha256": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+        "archive_url": "https://static.crates.io/crates/windows-sys/windows-sys-0.52.0.crate",
+        "kind": "cargo-registry",
+        "published_vcs": {
+          "git": {
+            "sha1": "3a605cba064b26f2a198ac58085f8c8836f47c38"
+          },
+          "path_in_vcs": "crates/libs/sys"
+        }
+      },
+      "standard_terms": {
+        "Apache-2.0": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.52.0"
+    },
+    {
       "id": "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.59.0",
       "license_expression": "MIT OR Apache-2.0",
       "name": "windows-sys",
@@ -13057,6 +13083,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#windows-registry@0.6.1",
         "registry+https://github.com/rust-lang/crates.io-index#windows-result@0.4.1",
         "registry+https://github.com/rust-lang/crates.io-index#windows-strings@0.5.1",
+        "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.52.0",
         "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.59.0",
         "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.60.2",
         "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.61.2",
@@ -26053,6 +26080,22 @@
             }
           },
           "path": "license-apache-2.0"
+        },
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.52.0",
+          "package_source": {
+            "archive_sha256": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+            "archive_url": "https://static.crates.io/crates/windows-sys/windows-sys-0.52.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "3a605cba064b26f2a198ac58085f8c8836f47c38"
+              },
+              "path_in_vcs": "crates/libs/sys"
+            }
+          },
+          "path": "license-apache-2.0"
         }
       ],
       "sha256": "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b"
@@ -26377,6 +26420,22 @@
                 "sha1": "db06b51c2ebb743efb544d40e3064efa49f28d38"
               },
               "path_in_vcs": "crates/targets/x86_64_msvc"
+            }
+          },
+          "path": "license-mit"
+        },
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#windows-sys@0.52.0",
+          "package_source": {
+            "archive_sha256": "282be5f36a8ce781fad8c8ae18fa3f9beff57ec1b52cb3de0789201425d9a33d",
+            "archive_url": "https://static.crates.io/crates/windows-sys/windows-sys-0.52.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "3a605cba064b26f2a198ac58085f8c8836f47c38"
+              },
+              "path_in_vcs": "crates/libs/sys"
             }
           },
           "path": "license-mit"

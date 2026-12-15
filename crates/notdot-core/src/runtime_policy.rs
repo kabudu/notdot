@@ -14,7 +14,12 @@ fn tool_policy(existing: &Value, apps: bool) -> Value {
     }
     if let Some(tools) = existing["tools"].as_object() {
         for (name, tool) in tools {
-            policy["tools"][name] = json!({"approval_mode":if tool["approval_mode"] == "prompt" { "prompt" } else { "writes" }});
+            let approval_mode = if mode == "prompt" || tool["approval_mode"] == "prompt" {
+                "prompt"
+            } else {
+                "writes"
+            };
+            policy["tools"][name] = json!({"approval_mode": approval_mode});
         }
     }
     policy
@@ -168,6 +173,17 @@ for line in sys.stdin:
             .unwrap();
         bridge.shutdown().await;
     }
+    #[test]
+    fn tools_keep_their_servers_prompt_default_when_named_individually() {
+        let server = json!({
+            "default_tools_approval_mode": "prompt",
+            "tools": { "status": { "enabled": true }, "write": { "approval_mode": "writes" } }
+        });
+        let policy = tool_policy(&server, false);
+        assert_eq!(policy["tools"]["status"]["approval_mode"], "prompt");
+        assert_eq!(policy["tools"]["write"]["approval_mode"], "prompt");
+    }
+
     #[test]
     fn inherited_auto_approvals_cannot_bypass_the_companion_host_gate() {
         let config = json!({"apps":{"_default":{"default_tools_approval_mode":"approve"},"mail":{"approvals_reviewer":"auto_review","tools":{"send":{"approval_mode":"auto"},"read":{"approval_mode":"prompt"}}}},"mcp_servers":{"local":{"env":{"TOKEN":"synthetic-secret"},"tools":{"write":{"approval_mode":"approve"}}}},"plugins":{"installed":{"mcp_servers":{"remote":{"default_tools_approval_mode":"auto"}}}}});

@@ -240,6 +240,7 @@ struct Pending {
 #[derive(Default)]
 pub struct Consent {
     mode: Mode,
+    phone: Option<[u8; 32]>,
     live: bool,
     transcript: String,
     turn: Option<String>,
@@ -256,6 +257,67 @@ impl Consent {
         self.authority = Arc::new(AtomicBool::new(true));
         self.transcript = transcript.chars().take(24000).collect();
         self.proposed = false;
+    }
+    pub fn begin_phone(&mut self, mode: Mode, transcript: &str, device: [u8; 32]) {
+        self.begin(mode, transcript);
+        self.phone = Some(device);
+    }
+    pub fn desktop_pending(&mut self) -> Option<String> {
+        if self.phone.is_some() {
+            None
+        } else {
+            self.pending()
+        }
+    }
+    pub fn cancel_desktop(&mut self) {
+        if self.phone.is_none() {
+            self.cancel();
+        }
+    }
+    pub fn cancel_phone(&mut self, device: [u8; 32]) {
+        if self.phone == Some(device) {
+            self.cancel();
+        }
+    }
+    pub fn phone_offer(
+        &mut self,
+        device: [u8; 32],
+        turn: &str,
+    ) -> Result<Option<Decision>, String> {
+        if self.phone != Some(device) || self.turn.as_deref() != Some(turn) {
+            return Ok(None);
+        }
+        self.pending().map(|id| self.offer(&id)).transpose()
+    }
+    pub fn phone_answer(
+        &mut self,
+        device: [u8; 32],
+        text: &str,
+    ) -> Result<Option<Option<Authorised>>, String> {
+        let answer = words(text);
+        let approval = matches!(
+            answer.as_str(),
+            "yes please send that message"
+                | "yes send it"
+                | "yes please add that instruction"
+                | "yes please stop that task"
+                | "yes stop it"
+                | "yes please check that chat"
+        );
+        let refusal = matches!(answer.as_str(), "no" | "no cancel" | "cancel that action");
+        self.prune();
+        let offered = self
+            .pending
+            .as_ref()
+            .filter(|p| p.offered && self.phone == Some(device));
+        match offered {
+            Some(p) if approval || refusal => self.consume(&p.id.clone(), text).map(Some),
+            _ if approval => Err(
+                "There’s no task on this phone waiting for that approval. Ask for the task again."
+                    .into(),
+            ),
+            _ => Ok(None),
+        }
     }
     pub fn bind(&mut self, turn: &str) {
         if self.live && self.turn.is_none() {
@@ -340,6 +402,12 @@ impl Consent {
             .map(|p| p.id.clone())
     }
     pub fn question(&mut self, id: &str) -> Result<Decision, String> {
+        if self.phone.is_some() {
+            return Err("Answer on the phone that requested this action".into());
+        }
+        self.offer(id)
+    }
+    fn offer(&mut self, id: &str) -> Result<Decision, String> {
         self.prune();
         let p = self
             .pending
@@ -364,6 +432,12 @@ impl Consent {
         Ok(Decision::Ask(question))
     }
     pub fn answer(&mut self, id: &str, text: &str) -> Result<Option<Authorised>, String> {
+        if self.phone.is_some() {
+            return Err("Answer on the phone that requested this action".into());
+        }
+        self.consume(id, text)
+    }
+    fn consume(&mut self, id: &str, text: &str) -> Result<Option<Authorised>, String> {
         self.prune();
         if !self
             .pending
@@ -396,6 +470,7 @@ impl Consent {
     }
     pub fn cancel(&mut self) {
         self.authority.store(false, Ordering::SeqCst);
+        self.phone = None;
         self.issued_id = None;
         self.pending = None;
         self.live = false;
@@ -413,6 +488,92 @@ impl Drop for Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phone_approval_is_single_use_and_bound_to_the_same_device() {
+        let phone = [1; 32];
+        let other = [2; 32];
+        let mut consent = Consent::default();
+        consent.begin_phone(
+            Mode::Confirm,
+            "Tell Website to make the button clearer",
+            phone,
+        );
+        consent.bind("source");
+        consent.stage("source", plan()).unwrap();
+        let id = consent.pending().unwrap();
+        assert!(consent.desktop_pending().is_none());
+        assert!(consent.question(&id).is_err());
+        consent.cancel_desktop();
+        assert!(consent.phone_offer(other, "source").unwrap().is_none());
+        assert!(
+            consent
+                .phone_offer(phone, "different-turn")
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            consent
+                .phone_answer(phone, "Yes, please send that message")
+                .is_err()
+        );
+        let Some(Decision::Ask(question)) = consent.phone_offer(phone, "source").unwrap() else {
+            panic!("the requesting phone must receive the exact read-back");
+        };
+        assert!(question.contains("Send this to Website: make the button clearer"));
+        assert!(
+            consent
+                .phone_answer(other, "Yes, please send that message")
+                .is_err()
+        );
+        assert!(
+            consent
+                .answer(&id, "Yes, please send that message")
+                .is_err()
+        );
+        let authorised = consent
+            .phone_answer(phone, "Yes, please send that message")
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(authorised.plan().thread_id, "chat-one");
+        assert_eq!(authorised.plan().message, "make the button clearer");
+        assert!(
+            consent
+                .phone_answer(phone, "Yes, please send that message")
+                .is_err()
+        );
+        consent.cancel_phone(other);
+        assert!(authorised.is_valid());
+        consent.cancel_phone(phone);
+        assert!(!authorised.is_valid());
+    }
+
+    #[test]
+    fn declining_the_phone_readback_leaves_no_authority() {
+        let phone = [1; 32];
+        let mut consent = Consent::default();
+        consent.begin_phone(
+            Mode::Confirm,
+            "Tell Website to make the button clearer",
+            phone,
+        );
+        consent.bind("turn");
+        consent.stage("turn", plan()).unwrap();
+        assert!(matches!(
+            consent.phone_offer(phone, "turn").unwrap(),
+            Some(Decision::Ask(_))
+        ));
+        assert!(matches!(
+            consent.phone_answer(phone, "No").unwrap(),
+            Some(None)
+        ));
+        assert!(
+            consent
+                .phone_answer(phone, "Yes, please send that message")
+                .is_err()
+        );
+    }
+
     fn plan() -> Plan {
         Plan {
             action: Action::Send,

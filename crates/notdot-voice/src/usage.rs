@@ -10,6 +10,8 @@ pub enum VoiceErrorKind {
     Network,
     /// The recognizer explicitly confirmed that no speech turn was active.
     NoSpeech,
+    /// The recognizer received partial speech but could not confirm a turn.
+    UnconfirmedSpeech,
     InvalidInput,
     Provider,
     Unsupported,
