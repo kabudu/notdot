@@ -118,14 +118,25 @@ impl Plan {
         };
         let detail = match self.action {
             Action::Send => format!("Send this to {}: {}", destination, self.message),
-            Action::Steer => format!("Add this instruction to {}: {}", destination, self.message),
+            Action::Steer => format!(
+                "Change the running task in {}: {}",
+                destination, self.message
+            ),
             Action::Stop => format!("Stop the running task in {}", destination),
             Action::Status => format!("Check {}", destination),
         };
-        format!(
-            "{detail}. This uses that chat's existing permissions. Say {} to confirm, or no to cancel.",
-            self.confirmation_phrase()
-        )
+        let end = if detail.ends_with(['.', '?', '!']) {
+            ""
+        } else {
+            "."
+        };
+        let phrase = match self.action {
+            Action::Steer => "yes, add it",
+            Action::Send => "yes, send it",
+            Action::Stop => "yes, stop it",
+            Action::Status => self.confirmation_phrase(),
+        };
+        format!("{detail}{end} This uses the chat’s permissions. Say {phrase}, or no.")
     }
     fn confirmation_phrase(&self) -> &'static str {
         match self.action {
@@ -211,13 +222,99 @@ pub fn completion_request(text: &str) -> (&str, bool) {
     }
     (text, false)
 }
+/// Local capture-time snapshot. No task content or model-supplied turn IDs.
+#[derive(Default)]
+pub struct Targets(pub(crate) Vec<Target>);
+pub(crate) struct Target {
+    pub thread: String,
+    pub title: String,
+    pub turn: Option<String>,
+}
+
+fn strip_command<'a>(text: &'a str, prefix: &str) -> Option<&'a str> {
+    text.get(..prefix.len())?
+        .eq_ignore_ascii_case(prefix)
+        .then(|| text[prefix.len()..].trim())
+}
+
+/// An answer arriving after the prompt closed must never become a fresh
+/// instruction to the companion model.
+pub fn expired_task_answer(text: &str) -> bool {
+    let answer = words(text);
+    let phrase = answer
+        .strip_prefix("i told you ")
+        .or_else(|| answer.strip_prefix("i said "))
+        .unwrap_or(&answer);
+    matches!(
+        phrase,
+        "yes add it"
+            | "yes send it"
+            | "yes stop it"
+            | "yes please add that instruction"
+            | "yes please send that message"
+            | "yes please stop that task"
+    )
+}
+
+/// Only discard an address when the rest is a complete correction.
+pub fn addressed_correction<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let body = strip_command(text.trim(), "hey ")?;
+    let prefix = body.get(..name.len())?;
+    if name.is_empty() || !prefix.eq_ignore_ascii_case(name) {
+        return None;
+    }
+    let rest = body.get(name.len()..)?;
+    let command = rest.trim_start_matches([' ', ',', '.', '!', '…']);
+    if rest == command {
+        return None;
+    }
+    correction(command).map(|_| command)
+}
+
+/// Only an explicit task correction can take this shortcut. “Actually” by
+/// itself often redirects a conversation, not a background job.
+pub fn correction(text: &str) -> Option<&str> {
+    let text = text.trim();
+    // Consume only a short spoken preamble at the beginning. Never search
+    // through a sentence for a command, or normalise the instruction itself.
+    let mut body = text;
+    for _ in 0..4 {
+        let Some((lead, rest)) =
+            body.split_once(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '…' | '—'))
+        else {
+            break;
+        };
+        if !["actually", "um", "uh", "erm", "er", "please"]
+            .iter()
+            .any(|word| lead.eq_ignore_ascii_case(word))
+        {
+            break;
+        }
+        body = rest
+            .trim_start_matches(|c: char| c.is_whitespace() || matches!(c, ',' | '.' | '…' | '—'));
+    }
+    [
+        "change the running task to ",
+        "tell the running task to ",
+        "change the current task to ",
+        "change that task to ",
+        "for the running task, ",
+    ]
+    .iter()
+    .find_map(|prefix| strip_command(body, prefix))
+}
+
 pub struct Authorised {
+    expected_turn: Option<String>,
     plan: Plan,
     notify: bool,
     valid: Arc<AtomicBool>,
     expires: Instant,
 }
 impl Authorised {
+    pub(crate) fn expected_turn(&self) -> Option<&str> {
+        self.expected_turn.as_deref()
+    }
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
@@ -229,16 +326,26 @@ impl Authorised {
         self.valid.load(Ordering::SeqCst) && Instant::now() < self.expires
     }
 }
+pub enum VoiceAnswer {
+    Execute(Authorised),
+    Declined,
+    Retry(String),
+    Unconfirmed,
+}
+
 struct Pending {
+    expected_turn: Option<String>,
     id: String,
     plan: Plan,
     created: Instant,
     offered: bool,
+    retried: bool,
     automatic: bool,
     notify: bool,
 }
 #[derive(Default)]
 pub struct Consent {
+    targets: Option<Targets>,
     mode: Mode,
     live: bool,
     transcript: String,
@@ -256,6 +363,46 @@ impl Consent {
         self.authority = Arc::new(AtomicBool::new(true));
         self.transcript = transcript.chars().take(24000).collect();
         self.proposed = false;
+    }
+    pub fn begin_voice(&mut self, mode: Mode, transcript: &str, targets: Targets) {
+        self.begin(mode, transcript);
+        self.targets = Some(targets);
+    }
+
+    /// Stage only the final transcript. A relative destination always gets
+    /// read back, even when explicit named requests normally skip confirmation.
+    pub fn stage_correction(&mut self) -> Result<String, String> {
+        if !self.live || self.mode == Mode::ReadOnly {
+            return Err("Chat changes are off. Nothing was sent.".into());
+        }
+        let message = correction(&self.transcript).ok_or("Please repeat the task change.")?;
+        let tasks = self
+            .targets
+            .as_ref()
+            .ok_or("Please repeat the task change.")?;
+        let target = match tasks.0.as_slice() {
+            [] => return Err("I couldn’t find a running task to change. Nothing was sent.".into()),
+            [task] => task,
+            _ => {
+                return Err(
+                    "More than one task was running. Please name the chat and the change.".into(),
+                );
+            }
+        };
+        let plan = Plan {
+            action: Action::Steer,
+            thread_id: target.thread.clone(),
+            title: target.title.clone(),
+            unambiguous: false,
+            message: message.to_owned(),
+        };
+        if plan.validate().is_err() {
+            return Err("Please give a shorter instruction for the task.".into());
+        }
+        self.bind("local-correction");
+        self.stage("local-correction", plan)?;
+        self.pending()
+            .ok_or_else(|| "That task change expired.".into())
     }
     pub fn bind(&mut self, turn: &str) {
         if self.live && self.turn.is_none() {
@@ -306,13 +453,22 @@ impl Consent {
         }
         let automatic = plan.action == Action::Status
             || (self.mode == Mode::WhenAsked && directly_requested(instruction, &plan));
+        let expected_turn = match (&self.targets, plan.action) {
+            (Some(targets), Action::Steer | Action::Stop) => Some(targets.0.iter()
+                .find(|task| task.thread == plan.thread_id)
+                .and_then(|task| task.turn.clone())
+                .ok_or("That task wasn’t running when you started speaking. Please check the chat.")?),
+            _ => None,
+        };
         self.proposed = true;
         let notify = notify && matches!(plan.action, Action::Send | Action::Steer);
         self.pending = Some(Pending {
+            expected_turn,
             id: format!("session-{}", uuid::Uuid::new_v4()),
             plan,
             created: Instant::now(),
             offered: false,
+            retried: false,
             automatic,
             notify,
         });
@@ -350,6 +506,7 @@ impl Consent {
             let p = self.pending.take().expect("checked proposal");
             return Ok(Decision::Execute(Authorised {
                 plan: p.plan,
+                expected_turn: p.expected_turn,
                 notify: p.notify,
                 valid: self.authority.clone(),
                 expires: p.created + Duration::from_secs(120),
@@ -364,30 +521,72 @@ impl Consent {
         Ok(Decision::Ask(question))
     }
     pub fn answer(&mut self, id: &str, text: &str) -> Result<Option<Authorised>, String> {
+        Ok(match self.decide(id, text, false)? {
+            VoiceAnswer::Execute(plan) => Some(plan),
+            _ => None,
+        })
+    }
+
+    pub fn answer_voice(&mut self, id: &str, text: &str) -> Result<VoiceAnswer, String> {
+        self.decide(id, text, true)
+    }
+
+    fn decide(&mut self, id: &str, text: &str, voice: bool) -> Result<VoiceAnswer, String> {
         self.prune();
-        if !self
+        let p = self
             .pending
-            .as_ref()
-            .is_some_and(|p| p.id == id && p.offered)
-        {
-            return Err("That chat confirmation expired".into());
-        }
-        let p = self.pending.take().expect("checked proposal");
+            .as_mut()
+            .filter(|p| p.id == id && p.offered)
+            .ok_or("That chat confirmation expired")?;
         let expected = if p.plan.action == Action::Stop {
             "yes stop it"
         } else {
             "yes send it"
         };
         let answer = words(text);
-        let longer = words(p.plan.confirmation_phrase());
-        Ok(
-            (answer == expected || answer == longer).then_some(Authorised {
-                plan: p.plan,
-                notify: p.notify,
-                valid: self.authority.clone(),
-                expires: p.created + Duration::from_secs(120),
-            }),
-        )
+        let approved = answer == expected
+            || answer == words(p.plan.confirmation_phrase())
+            || (p.plan.action == Action::Steer && answer == "yes add it");
+        if !approved {
+            let declined = answer.split_whitespace().any(|word| {
+                matches!(
+                    word,
+                    "no" | "nope"
+                        | "cancel"
+                        | "stop"
+                        | "not"
+                        | "don"
+                        | "dont"
+                        | "never"
+                        | "nevermind"
+                        | "deny"
+                        | "abort"
+                )
+            });
+            // Keep the same proposal, task turn and deadline. Only an exact
+            // answer on the next capture can authorise the change.
+            if voice && p.plan.action == Action::Steer && !declined && !p.retried {
+                p.retried = true;
+                return Ok(VoiceAnswer::Retry(format!(
+                    "I didn’t catch that. Say {}, or no.",
+                    p.plan.confirmation_phrase()
+                )));
+            }
+            self.pending = None;
+            return Ok(if declined {
+                VoiceAnswer::Declined
+            } else {
+                VoiceAnswer::Unconfirmed
+            });
+        }
+        let p = self.pending.take().expect("checked proposal");
+        Ok(VoiceAnswer::Execute(Authorised {
+            plan: p.plan,
+            expected_turn: p.expected_turn,
+            notify: p.notify,
+            valid: self.authority.clone(),
+            expires: p.created + Duration::from_secs(120),
+        }))
     }
     pub fn cancel_id(&mut self, id: &str) {
         if self.issued_id.as_deref() == Some(id) {
@@ -399,6 +598,7 @@ impl Consent {
         self.issued_id = None;
         self.pending = None;
         self.live = false;
+        self.targets = None;
         self.turn = None;
         self.transcript.clear();
     }
@@ -413,6 +613,209 @@ impl Drop for Consent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn running() -> Target {
+        Target {
+            thread: "chat-one".into(),
+            title: "Website".into(),
+            turn: Some("turn-A".into()),
+        }
+    }
+
+    #[test]
+    fn spoken_preambles_do_not_change_or_invent_instructions() {
+        for text in [
+            "Actually, um, change that task to end immediately with the word silver moon.",
+            "Um... Actually — please change that task to end immediately with the word silver moon.",
+            "Actually… erm, change that task to end immediately with the word silver moon.",
+        ] {
+            assert_eq!(
+                correction(text),
+                Some("end immediately with the word silver moon.")
+            );
+        }
+        for text in [
+            "Actually, um, don't change that task to blue",
+            "Did you change that task to blue?",
+            "Actually, say change that task to blue",
+            "Um, actually, what is five plus seven?",
+        ] {
+            assert_eq!(correction(text), None);
+        }
+        assert_eq!(
+            correction("Actually, uh, change that task to Keep ‘um’ in the text."),
+            Some("Keep ‘um’ in the text.")
+        );
+    }
+
+    #[test]
+    fn voice_retry_preserves_turn_and_deadline_and_never_guesses() {
+        let mut consent = Consent::default();
+        let mut offer = || {
+            consent.begin_voice(
+                Mode::Confirm,
+                "Change that task to finish now",
+                Targets(vec![running()]),
+            );
+            let id = consent.stage_correction().unwrap();
+            consent.question(&id).unwrap();
+            (std::mem::take(&mut consent), id)
+        };
+        for reply in ["No.", "No, don't.", "Cancel", "Do not allow", "Stop"] {
+            let (mut c, id) = offer();
+            assert!(matches!(
+                c.answer_voice(&id, reply).unwrap(),
+                VoiceAnswer::Declined
+            ));
+            assert!(!c.waiting());
+        }
+        for reply in ["Yes", "yes edit", "add it", "yes add it later"] {
+            let (mut c, id) = offer();
+            let created = c.pending.as_ref().unwrap().created;
+            assert!(matches!(
+                c.answer_voice(&id, reply).unwrap(),
+                VoiceAnswer::Retry(_)
+            ));
+            assert!(c.answer_voice("wrong", "yes add it").is_err());
+            assert_eq!(c.pending.as_ref().unwrap().created, created);
+            let VoiceAnswer::Execute(plan) = c
+                .answer_voice(&id, "Yes, please add that instruction.")
+                .unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(plan.expected_turn(), Some("turn-A"));
+            assert!(c.answer_voice(&id, "yes add it").is_err());
+        }
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        assert!(matches!(
+            c.answer_voice(&id, "yes").unwrap(),
+            VoiceAnswer::Unconfirmed
+        ));
+        assert!(!c.waiting());
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        c.cancel_id(&id);
+        assert!(c.answer_voice(&id, "yes add it").is_err());
+        let (mut c, id) = offer();
+        c.answer_voice(&id, "yes").unwrap();
+        c.pending.as_mut().unwrap().created = Instant::now() - Duration::from_secs(121);
+        assert!(c.answer_voice(&id, "yes add it").is_err());
+        assert!(expired_task_answer("I told you, yes. Add it."));
+    }
+
+    #[test]
+    fn addressed_corrections_reject_third_person_statements() {
+        assert_eq!(
+            addressed_correction("Hey Ava, change that task to Blue.", "Ava"),
+            Some("change that task to Blue.")
+        );
+        assert!(addressed_correction("Hey Ava, change that task to Blue.", "Anna").is_none());
+        assert!(correction("They change that task to Blue.").is_none());
+    }
+    #[test]
+    fn correction_needs_an_explicit_answer_even_in_direct_mode() {
+        let transcript =
+            "Change that task to end the story immediately with the words blue umbrella.";
+        let mut consent = Consent::default();
+        for answer in ["no", "yes", "yes add it later", "Yes, add it."] {
+            consent.begin_voice(Mode::WhenAsked, transcript, Targets(vec![running()]));
+            let id = consent.stage_correction().unwrap();
+            let Decision::Ask(question) = consent.question(&id).unwrap() else {
+                panic!()
+            };
+            assert!(question.contains("Website") && question.contains("blue umbrella."));
+            let change = consent.answer(&id, answer).unwrap();
+            assert_eq!(change.is_some(), answer == "Yes, add it.");
+            if let Some(change) = change {
+                assert_eq!(change.expected_turn(), Some("turn-A"));
+                assert_eq!(
+                    change.plan().message,
+                    "end the story immediately with the words blue umbrella."
+                );
+            }
+        }
+        for phrase in [
+            "Yes. Please add that instruction.",
+            "Yes, add it.",
+            "Yes, send it.",
+            "Yes, stop it.",
+        ] {
+            assert!(expired_task_answer(phrase));
+        }
+        assert!(!expired_task_answer("Yes, add it to my shopping list"));
+        assert!(correction("Did they change that task to use blue?").is_none());
+        assert!(correction("Don't change that task to use blue.").is_none());
+    }
+
+    #[test]
+    fn corrections_are_explicit_and_preserve_the_final_words() {
+        for text in [
+            "Actually, what's five plus seven?",
+            "Don't change the running task to delete it",
+            "Take a note called change the running task to blue",
+            "Actually…",
+            "change the running task today",
+        ] {
+            assert!(correction(text).is_none());
+        }
+        for mode in [Mode::Confirm, Mode::WhenAsked] {
+            let mut consent = Consent::default();
+            consent.begin_voice(
+                mode,
+                "Actually, tell the running task to Draft ONLY. Do not send.",
+                Targets(vec![running()]),
+            );
+            let id = consent.stage_correction().unwrap();
+            let Decision::Ask(question) = consent.question(&id).unwrap() else {
+                panic!()
+            };
+            assert!(question.contains("Website") && question.contains("Draft ONLY. Do not send."));
+            let approved = consent
+                .answer(&id, "Yes, please add that instruction.")
+                .unwrap()
+                .unwrap();
+            assert_eq!(approved.expected_turn(), Some("turn-A"));
+            assert_eq!(approved.plan().message, "Draft ONLY. Do not send.");
+            assert!(consent.answer(&id, "yes send it").is_err());
+            consent.begin(mode, "something else");
+            assert!(!approved.is_valid());
+        }
+    }
+    #[test]
+    fn corrections_never_guess_or_reuse_approval() {
+        let mut c = Consent::default();
+        let text = "Change the current task to draft it";
+        for (mode, targets) in [
+            (Mode::ReadOnly, vec![running()]),
+            (Mode::Confirm, vec![]),
+            (Mode::Confirm, vec![running(), running()]),
+            (
+                Mode::WhenAsked,
+                vec![Target {
+                    turn: None,
+                    ..running()
+                }],
+            ),
+        ] {
+            c.begin_voice(mode, text, Targets(targets));
+            assert!(c.stage_correction().is_err());
+            assert!(!c.waiting());
+        }
+        c.begin_voice(Mode::Confirm, text, Targets(vec![running()]));
+        let old = c.stage_correction().unwrap();
+        c.question(&old).unwrap();
+        c.begin_voice(
+            Mode::Confirm,
+            "Tell the running task to use blue",
+            Targets(vec![running()]),
+        );
+        let next = c.stage_correction().unwrap();
+        assert!(c.answer(&old, "yes send it").is_err());
+        c.question(&next).unwrap();
+        assert!(c.answer(&next, "no").unwrap().is_none());
+        assert!(!c.waiting());
+    }
     fn plan() -> Plan {
         Plan {
             action: Action::Send,
