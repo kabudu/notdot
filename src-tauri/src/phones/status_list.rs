@@ -225,6 +225,10 @@ mod tests {
                 }
             };
             if let Some((mut stream, _)) = accepted {
+                // macOS inherits O_NONBLOCK from the listener. A client can
+                // connect before sending its headers, so use timed blocking
+                // reads on this worker instead of dropping it on WouldBlock.
+                stream.set_nonblocking(false).unwrap();
                 stream
                     .set_read_timeout(Some(Duration::from_secs(1)))
                     .unwrap();
