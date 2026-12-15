@@ -28,6 +28,13 @@ Completed work and the next additions planned for notdot. Priorities may change 
 
 - **Conversation continuity.** Turn on an optional 3–20 second listening window after spoken replies. An inner glow shows when you can answer; say “That’s all”, press Escape or stay silent to stop. The microphone pauses during replies unless voice interruption is enabled. [Implementation and tests](https://github.com/kabudu/notdot/pull/22) · [Settings guide](docs/settings.md).
 
+## Working together in real time
+
+- **Prepare work while you speak.** Go beyond correcting a running task by letting notdot prepare a safe first step before you finish speaking. Say “Actually, just draft it” to change direction. Wait for the full request and any required approval before sending or changing anything.
+- **Show me mode.** Ask “Where do I change that?” and have notdot highlight the right control or walk you through the steps on screen. You decide when to click.
+- **Take back control instantly.** Pause notdot’s clicks and typing as soon as you use your mouse or keyboard. Resume only when you ask.
+- **Screen-aware conversation.** Ask “What does this error mean?” and choose which window to share. Show when sharing is active and make it easy to stop.
+
 ## More voice choices
 
 Changing the speech service should keep your chosen Codex model, conversation and memories. Speech recognition and spoken replies should remain separate choices.
@@ -38,6 +45,7 @@ Changing the speech service should keep your chosen Codex model, conversation an
 | [SpaceXAI / Grok Voice](https://docs.x.ai/developers/model-capabilities/audio/voice) | Use Grok speech recognition and voices through the xAI voice APIs, while keeping Codex responsible for the answer. | Next |
 | Consistent setup across providers | Save a key securely, choose and preview a voice, and understand which service handles each part of the conversation. | Alongside new providers |
 | Clearer usage information | Show separate recognition and speech usage where the provider supplies it. Let you choose any fallback before switching services or spending more. | Next |
+| [Voice through your ChatGPT plan](docs/research/openai-voice.md) | Explore using your existing allowance for speech recognition and spoken replies without extra keys. This depends on what OpenAI supports for other apps. Ask before using a separately billed service. | Exploring |
 | Local speech options | Explore recognising speech and speaking replies on your computer. Codex still handles the conversation; this is not a promise of a fully offline assistant. | Exploring |
 
 A new backend needs streaming where supported, reliable cancellation, clear errors and platform tests. A service that cannot report usage should say so rather than display an invented balance.
