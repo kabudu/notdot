@@ -85,9 +85,24 @@ export async function interruptStart(session, onDetect, checked, prime) {
     await teardown(state);
     throw error;
   }
+  // Serialize native detection. Absorb short scheduling stalls without
+  // dropping a consonant or joining two unrelated pieces of speech.
+  const pending = [];
+  async function drain() {
+    state.busy = true;
+    try {
+      while (!state.stopped && pending.length) {
+        const samples = Array.from(pending.shift());
+        const heard = await invoke('interrupt_audio', {session, samples, guarded});
+        if (state.stopped) return;
+        if (heard === 'complete') { await teardown(state); return; }
+        if (heard === true && !state.detected) { state.detected = true; onDetect(); }
+      }
+    } catch (_) { await teardown(state); }
+    finally { pending.length = 0; state.busy = false; }
+  }
   state.node.port.onmessage = ({ data }) => {
-    // One ordered chunk in flight; overload drops audio instead of queuing it.
-    if (state.stopped || state.busy >= 1) return;
+    if (state.stopped) return;
     // WebKit may supply zero-filled buffers during a Mac device switch.
     // Discard pre-roll locally until playback begins, even on timeout.
     // If speech was already present during warm-up, wait for a fresh
@@ -109,11 +124,13 @@ export async function interruptStart(session, onDetect, checked, prime) {
       if (rms > state.peak * 3) state.quietNeeded = 0;
       if (state.quietNeeded) data.fill(0);
     }
-    state.busy++;
-    invoke('interrupt_audio', { session, samples: Array.from(data), guarded })
-      .then(heard => { if (heard === 'complete') { teardown(state); } else if (heard === true && !state.stopped && !state.detected) { state.detected = true; onDetect(); } })
-      .catch(() => { teardown(state); })
-      .finally(() => { state.busy--; });
+    if (pending.length >= 3) {
+      pending.length = 0;
+      void teardown(state);
+      return;
+    }
+    pending.push(data);
+    if (!state.busy) void drain();
   };
   return true;
 }

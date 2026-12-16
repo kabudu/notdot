@@ -4,9 +4,17 @@
 
 Silero detects speech locally in the echo-cancelled microphone stream. Once speech is confirmed, notdot pauses the reply and sends the half-second pre-roll and subsequent audio in 80 ms chunks over one recognition session. Incoming audio wakes the sender directly. Partial words never trigger actions. The final transcript still requires a valid session and speaker check.
 
-After at least a second of fluent speech, 400 ms of silence ends capture. A previous pause of 300 ms or more keeps the 600 ms threshold. Short lead-ins under 800 ms, such as “Actually…”, get 1.2 seconds. Capture is bounded at 12 seconds. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Four lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
+After at least a second of fluent speech, 400 ms of silence ends capture. A previous pause of 300 ms or more keeps the 600 ms threshold. Very short, uninterrupted bursts of up to 300 ms after onset get 900 ms of silence. Other short lead-ins under 800 ms get 1.2 seconds. A short burst alone cannot cancel a reply. The final transcript and speaker checks still decide what happens. Capture is bounded at 12 seconds. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Eleven lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
 
-The findings below describe the earlier wake-only investigation and its limitations, not the current trigger design.
+Before reducing microphone audio to 16 kHz, the worklet filters high frequencies that could be mistaken for speech. It queues up to three blocks if the computer is briefly busy. A sustained backlog ends capture to avoid acting on words with gaps. The local detector checks consecutive blocks against the recent background level before pausing a reply.
+
+Mac QA saves the latest 16 completed recognition reports and 16 interruption outcomes in the current session, alongside up to 128 visual transitions. Match their timestamps to distinguish playback pausing, recognition finishing and a new reply starting. These reports contain no transcript or audio. The pause time cannot establish exactly when a person first spoke.
+
+### Mac QA comparison
+
+With Deepgram Flux, Astra 6.3 Medium and ElevenLabs, six interleaved injections of the same recorded “Stop” during playback produced six correct stops. The only difference between groups was the short silence threshold. From playback pause to idle the three baseline runs took 2.30, 2.27 and 2.24 seconds. The shorter threshold took 2.03, 1.84 and 1.78 seconds. Capture itself ended about 300 ms earlier. Recognition service timing varied. The player had already paused during this wait.
+
+Run `node scripts/test_interrupt_lifecycle.mjs` for the ordered packet, overload and resampling checks. With a 48 kHz input, a 12 kHz test tone previously appeared in the speech band at 0.707 RMS. Filtering reduced that to 0.00055 RMS while the 3 kHz reference remained near 0.707. These checks can catch lost audio and interference. They cannot establish how often a particular speaker will be misheard.
 
 ## Historical wake-only investigation
 

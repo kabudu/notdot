@@ -69,12 +69,16 @@ struct Session {
 pub struct Streaming {
     inner: Mutex<Option<Session>>,
     report: Mutex<Report>,
+    #[cfg(debug_assertions)]
+    history: Mutex<std::collections::VecDeque<serde_json::Value>>,
     cancelled: Mutex<notdot_core::request_cancel::Requests>,
 }
 impl Streaming {
     #[cfg(debug_assertions)]
-    pub async fn report(&self) -> Report {
-        self.report.lock().await.clone()
+    pub async fn report(&self) -> serde_json::Value {
+        let mut report = serde_json::json!(&*self.report.lock().await);
+        report["history"] = serde_json::json!(&*self.history.lock().await);
+        report
     }
     /// Recognition can outlive the wake lease after the WAV has been taken.
     pub async fn cancel_current(&self) {
@@ -158,6 +162,8 @@ impl Streaming {
             }
             .into();
             report.error_kind = result.result.as_ref().err().map(|err| err.kind);
+            #[cfg(debug_assertions)]
+            crate::remember_timing(&mut *self.history.lock().await, serde_json::json!(&*report));
             return Ok(Some(Transcript::Codex(result.result)));
         }
         report.stats_available = result.stats.is_some();
@@ -168,7 +174,7 @@ impl Streaming {
             report.first_audio_ms = stats.first_audio_ms;
             report.first_partial_ms = stats.first_partial_ms;
         }
-        match result.result {
+        let output = match result.result {
             Ok(text) => {
                 report.mode = "streaming".into();
                 report.error_kind = None;
@@ -190,7 +196,10 @@ impl Streaming {
                 report.mode = if retry { "batch_fallback" } else { "failed" }.into();
                 if retry { Ok(None) } else { Err(error) }
             }
-        }
+        };
+        #[cfg(debug_assertions)]
+        crate::remember_timing(&mut *self.history.lock().await, serde_json::json!(&*report));
+        output
     }
 }
 const INTERRUPT_FRAME: usize = 16_000 * 80 / 1000;

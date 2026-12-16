@@ -140,4 +140,51 @@ function fixture() {
   assert.equal(detected, 1, 'a louder new voice can cut in without waiting for quiet');
   const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
 }
-console.log('Interruption lifecycle: 9 regression scenarios passed');
+{
+  const f = fixture(), pending = deferred(), seen = [];
+  f.box.window.__TAURI__.core.invoke = async (_, args) => {
+    seen.push(args.samples[0]);
+    return seen.length === 1 ? pending.promise : false;
+  };
+  await f.box.interruptStart('delay', () => {}, f.stream(), false);
+  for (const level of [1,2,3,4])
+    f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(level)});
+  assert.deepEqual(seen,[1]);
+  pending.resolve(false); await flush();
+  assert.deepEqual(seen,[1,2,3,4], 'a slow call must not swallow part of a word');
+  const stop=f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
+}
+{
+  const f = fixture(), pending = deferred(), stream = f.stream();
+  let hits=0;
+  f.box.window.__TAURI__.core.invoke = () => pending.promise;
+  await f.box.interruptStart('overflow', () => hits++, stream, false);
+  for (let i=0;i<5;i++) f.nodes[0].port.onmessage({data:new Float32Array(1600)});
+  assert.equal(stream.track.stopped,true);
+  pending.resolve(true); f.contexts[0].closed.resolve(); await flush();
+  assert.equal(hits,0,'a stale packet must never trigger an interruption');
+}
+console.log('Interruption lifecycle: 11 regression scenarios passed');
+
+const worklet = readFileSync(new URL('../assets/interrupt-worklet.js',import.meta.url),'utf8');
+function level(rate, hz) {
+  let Processor;
+  const output=[];
+  vm.runInNewContext(worklet, {sampleRate:rate,AudioWorkletProcessor:class {},
+    registerProcessor:(_,cls)=>{ Processor=cls; }});
+  const node=new Processor();
+  node.port={postMessage:chunk=>output.push(...chunk)};
+  for (let start=0;start<rate;start+=128) {
+    const block=Float32Array.from({length:Math.min(rate-start,128)},
+      (_,i)=>Math.sin(2*Math.PI*hz*(start+i)/rate));
+    node.process([[block]]);
+  }
+  assert.equal(output.length,16000);
+  return Math.sqrt(output.slice(100).reduce((sum,v)=>sum+v*v,0)/(output.length-100));
+}
+for (const rate of [44100,48000]) {
+  const speech=level(rate,3000), alias=level(rate,12000);
+  assert.ok(speech>.67 && speech<.73);
+  assert.ok(alias<.01);
+  console.log({rate,speech,alias});
+}

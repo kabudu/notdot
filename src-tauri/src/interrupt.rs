@@ -80,6 +80,7 @@ struct Utterance {
     audio: zeroize::Zeroizing<Vec<f32>>,
     // A single 100 ms detection can be a transient after playback starts.
     candidate: bool,
+    floor: f32,
     speaking: bool,
     quiet: usize,
     paused: bool,
@@ -99,12 +100,22 @@ impl Utterance {
         if self.complete {
             return false;
         }
-        // Require consecutive detections before stopping playback. Keep the
-        // first packet in pre-roll so even a short "Stop" is sent in full.
-        // Silero can still report speech for a block of silence after a
-        // transient. Don't let that tail alone confirm a new interruption.
-        // Preserve every block in pre-roll and keep quiet speech once started.
-        let speech = speech && (self.speaking || samples.iter().any(|x| x.abs() >= 0.00015));
+        // Require two detections, retaining the first in pre-roll.
+        // Once speaking, keep quiet syllables without applying the floor.
+        // Learn only from non-speech before the onset. Peak-only checks
+        // admit clicks and very faint residual playback tagged by the VAD.
+        let speech = if self.speaking {
+            speech
+        } else {
+            let rms =
+                (samples.iter().map(|x| x * x).sum::<f32>() / samples.len().max(1) as f32).sqrt();
+            if !speech {
+                self.floor = 0.8 * self.floor + 0.2 * rms.min(0.003);
+            }
+            speech
+                && rms >= (self.floor * 1.6).clamp(0.00015, 0.002)
+                && samples.iter().filter(|x| x.abs() >= 0.0001).take(8).count() == 8
+        };
         let onset = speech && self.candidate && !self.speaking;
         self.candidate = speech;
         self.speaking |= onset;
@@ -122,7 +133,11 @@ impl Utterance {
             } else {
                 self.quiet + samples.len()
             };
-            let endpoint = if self.voiced < LEAD_IN_SPEECH {
+            let endpoint = if self.voiced <= 4_800 && !self.paused {
+                // Very short commands still allow an 800 ms hesitation.
+                // This only ends capture. Only final, verified text can stop playback.
+                14_400
+            } else if self.voiced < LEAD_IN_SPEECH {
                 LEAD_IN_ENDPOINT
             } else if self.voiced >= 16_000 && !self.paused {
                 // Silero already includes a silence tail. A fluent steering
@@ -645,19 +660,7 @@ pub async fn interrupt_collect(
             .map_err(|_| "Interruption recognition timed out")?
     };
     #[cfg(debug_assertions)]
-    if crate::is_qa(&_app)
-        && let Ok(dir) = crate::app_data_directory(&_app)
-    {
-        // No transcript, microphone samples, identity or credentials.
-        let timing = serde_json::json!({
-            "capture_end_ms": capture_end.1,
-            "collection_ms": capture_end.0.duration_since(started).as_millis(),
-            "finalisation_ms": capture_end.0.elapsed().as_millis(),
-            "stream": completion.stats,
-            "success": completion.result.is_ok(),
-        });
-        let _ = std::fs::write(dir.join("interrupt-stream-status.json"), timing.to_string());
-    }
+    let finalisation_ms = capture_end.0.elapsed().as_millis();
     let heard = match completion.result {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))
@@ -666,7 +669,33 @@ pub async fn interrupt_collect(
             .await
             .map_err(crate::Heard::Failed),
     };
-    Ok(crate::interrupt_result(&state, &token, heard, continuity).await)
+    let result = crate::interrupt_result(&state, &token, heard, continuity).await;
+    #[cfg(debug_assertions)]
+    if crate::is_qa(&_app)
+        && let Ok(dir) = crate::app_data_directory(&_app)
+    {
+        let outcome = result["interrupt"].as_str().unwrap_or("unknown");
+        let timing = serde_json::json!({
+            "capture_end_ms": capture_end.1,
+            "collection_ms": capture_end.0.duration_since(started).as_millis(),
+            "finalisation_ms": finalisation_ms,
+            "stream": completion.stats,
+            "success": matches!(outcome,"request"|"stop"),
+            "outcome": outcome,
+        });
+        // Keep the latest report for existing readers and retain a short
+        // in-session history. Never persist the result body or transcript.
+        let mut log = state.visual.lock().await;
+        crate::remember_timing(&mut log.interruptions, timing.clone());
+        let mut report = timing;
+        report["history"] = serde_json::json!(log.interruptions);
+        drop(log);
+        let _ = crate::file_dialog::write_atomic(
+            &dir.join("interrupt-stream-status.json"),
+            report.to_string().as_bytes(),
+        );
+    }
+    Ok(result)
 }
 
 #[tauri::command]
@@ -836,10 +865,7 @@ mod tests {
         for _ in 0..6 {
             capture.push(&[0.; 1600], false);
         }
-        assert!(
-            capture.complete,
-            "1.2 s of silence submits even a short Stop"
-        );
+        assert!(capture.complete, "silence submits a short Stop");
         assert!(capture.audio.contains(&0.2), "first word is retained");
         // "Actually," then a natural pause, then the request: one utterance.
         let mut steer = super::Utterance::default();
@@ -875,6 +901,29 @@ mod tests {
             "all buffers are capped at twelve seconds"
         );
         assert!(long.complete);
+    }
+    #[test]
+    fn quiet_playback_and_clicks_do_not_pause_but_a_short_command_does() {
+        let mut u = Utterance::default();
+        for _ in 0..12 {
+            u.push(&[0.001; 1600], false);
+        }
+        for _ in 0..3 {
+            assert!(!u.push(&[0.0011; 1600], true));
+        }
+        let mut click = [0.; 1600];
+        click[0] = 1.;
+        for _ in 0..2 {
+            assert!(!u.push(&click, true));
+        }
+        assert!(!u.push(&[0.005; 1600], true));
+        assert!(u.push(&[0.005; 1600], true));
+        for _ in 0..8 {
+            u.push(&[0.; 1600], false);
+        }
+        assert!(!u.complete);
+        u.push(&[0.; 1600], false);
+        assert!(u.complete);
     }
     #[test]
     fn fluent_steering_finishes_in_four_quiet_packets() {

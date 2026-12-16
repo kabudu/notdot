@@ -205,8 +205,29 @@ impl AppState {
         self.active_context.read().expect("active context").clone()
     }
 }
+#[cfg(debug_assertions)]
+fn remember_timing(history: &mut std::collections::VecDeque<Value>, report: Value) {
+    if history.len() >= 16 {
+        history.pop_front();
+    }
+    history.push_back(report);
+}
+
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn qa_timing_history_keeps_only_the_last_sixteen_turns() {
+    let mut history = std::collections::VecDeque::new();
+    for n in 0..64 {
+        remember_timing(&mut history, json!(n));
+    }
+    assert_eq!(history.len(), 16);
+    assert_eq!(history[0], 48);
+    assert_eq!(history[15], 63);
+}
 #[derive(Default)]
 struct VisualLog {
+    #[cfg(debug_assertions)]
+    interruptions: std::collections::VecDeque<Value>,
     current: Value,
     transitions: std::collections::VecDeque<Value>,
     peak_speaking_rms: f64,
@@ -280,7 +301,8 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         log.peak_speaking_rms = log.peak_speaking_rms.max(peak);
     }
     if changed {
-        if log.transitions.len() == 16 {
+        let limit = if cfg!(debug_assertions) { 128 } else { 16 };
+        if log.transitions.len() >= limit {
             log.transitions.pop_front();
         }
         log.transitions.push_back(current.clone());
