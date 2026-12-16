@@ -58,7 +58,7 @@ async function teardown(state) {
 }
 export async function interruptStart(session, onDetect, checked, prime) {
   const previous = active;
-  const state = { session, stream: checked, context: null, node: null, busy: 0, stopped: false };
+  const state = { session, prime, stream: checked, context: null, node: null, busy: 0, stopped: false };
   active = state;
   if (previous) await teardown(previous);
   if (state.stopped || active !== state) return false;
@@ -88,11 +88,11 @@ export async function interruptStart(session, onDetect, checked, prime) {
   state.node.port.onmessage = ({ data }) => {
     // One ordered chunk in flight; overload drops audio instead of queuing it.
     if (state.stopped || state.busy >= 1) return;
-    // The first block precedes playback. Use it only as a route-ready
-    // signal so it cannot put a reply on hold before it has started.
-    if (!state.flowing) {
-      state.flowing = true;
-      if (prime) return;
+    // WebKit may supply zero-filled buffers during a Mac device switch.
+    // Discard pre-roll locally until playback begins, even on timeout.
+    if (state.prime) {
+      state.flowing ||= !navigator.userAgent?.includes('Macintosh') || data.some(x => x !== 0);
+      return;
     }
     state.busy++;
     invoke('interrupt_audio', { session, samples: Array.from(data), guarded })
@@ -105,6 +105,7 @@ export async function interruptStart(session, onDetect, checked, prime) {
 export async function interruptStop() {
   if (active) await teardown(active);
 }
+export function interruptArm() { if (active) active.prime = false; }
 export function interruptPriming() { return !!active && !active.flowing; }
 export function interruptActive() { return active !== null; }
 "#)]
@@ -115,6 +116,8 @@ extern "C" {
     fn release_probe(stream: &JsValue);
     #[wasm_bindgen(js_name = interruptPriming)]
     pub fn priming() -> bool;
+    #[wasm_bindgen(js_name = interruptArm)]
+    pub fn arm();
     #[wasm_bindgen(js_name = interruptGuard)]
     fn interrupt_guard(value: bool);
     #[wasm_bindgen(js_name = interruptStart)]
@@ -236,6 +239,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
     let name = view.borrow().snapshot.settings.name.clone();
     interrupt_guard(says_name(&view.borrow().playing_text, &name));
     let want = wanted(view);
+    let priming_started = prime.then(crate::conversation_now);
     let running = interrupt_active() || view.borrow().interrupt_starting;
     if want && !running {
         view.borrow_mut().interrupt_starting = true;
@@ -256,6 +260,8 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
                         hold(&view);
                     }
                 });
+                let prime = priming_started.is_some_and(|t| crate::conversation_now() - t < 800.)
+                    && target.borrow().reply_timing.playing.is_none();
                 let ok = JsFuture::from(interrupt_start(
                     &session,
                     on_detect.as_ref().unchecked_ref(),

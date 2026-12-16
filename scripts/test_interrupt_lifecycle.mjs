@@ -69,6 +69,7 @@ function fixture() {
   const probe = f.box.interruptSupport(true); await flush();
   const stream = f.stream(); f.requests[0].resolve(stream);
   const checked = await probe;
+  f.box.navigator.userAgent = 'Macintosh';
   assert.equal(checked, stream);
   assert.equal(stream.track.stopped, false);
   let detected = 0;
@@ -77,7 +78,10 @@ function fixture() {
   assert.equal(f.requests.length, 1, 'no second device open between probe and reply');
   assert.equal(f.box.interruptPriming(), true);
   f.nodes[0].port.onmessage({ data: new Float32Array(1600) });
+  assert.equal(f.box.interruptPriming(), true, 'zero-filled startup block does not mean Mac input is flowing');
+  f.nodes[0].port.onmessage({ data: new Float32Array(1600).fill(.001) });
   assert.equal(f.box.interruptPriming(), false);
+  f.box.interruptArm();
   await flush();
   assert.equal(detected, 0, 'warm-up audio cannot interrupt before playback');
   f.nodes[0].port.onmessage({data:new Float32Array(1600)}); await flush();

@@ -11,6 +11,7 @@ mod orb_renderer;
 mod settings_navigation;
 mod shader_renderer;
 mod speakers;
+mod speech_onset;
 mod speech_pipeline;
 mod speech_queue;
 mod update_panel;
@@ -1869,6 +1870,9 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
                 let _ = web_sys::Url::revoke_object_url(&url);
                 return Ok(());
             }
+            if first_sentence {
+                interruption::arm();
+            }
             start_clip(&view, url).await?;
             if first_sentence {
                 let mut v = view.borrow_mut();
@@ -1914,7 +1918,7 @@ fn synthesize_sentence(
                     v.reply_timing.received = Some(conversation_now());
                 }
             }
-            prepare_clip(value)
+            prepare_clip(value, seq == 0).await
         }
         .await;
         {
@@ -1938,7 +1942,7 @@ fn synthesize_sentence(
     });
 }
 /// Decode synthesized audio into a blob URL, ready to play.
-fn prepare_clip(value: JsValue) -> Result<String, String> {
+async fn prepare_clip(value: JsValue, first: bool) -> Result<String, String> {
     let clip: EncodedAudio = serde_wasm_bindgen::from_value(value).map_err(|e| e.to_string())?;
     let binary = window().atob(&clip.data).map_err(js_error)?;
     let bytes: Vec<u8> = binary.chars().map(|c| c as u8).collect();
@@ -1948,6 +1952,11 @@ fn prepare_clip(value: JsValue) -> Result<String, String> {
     options.set_type(&clip.mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &options)
         .map_err(js_error)?;
+    let blob = if first {
+        speech_onset::first_clip(blob).await
+    } else {
+        blob
+    };
     web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)
 }
 /// Play a prepared clip on the single playback element.
@@ -1992,7 +2001,11 @@ async fn play_encoded(view: Shared, value: JsValue, generation: u64) -> Result<(
     if view.borrow().generation != generation {
         return Ok(());
     }
-    let url = prepare_clip(value)?;
+    let url = prepare_clip(value, true).await?;
+    if view.borrow().generation != generation {
+        let _ = web_sys::Url::revoke_object_url(&url);
+        return Ok(());
+    }
     start_clip(&view, url).await
 }
 async fn submit_clip(
@@ -3401,7 +3414,20 @@ pub fn start() -> Result<(), JsValue> {
                         v.snapshot.wake["phase"].as_str(),
                         Some("listening" | "capturing")
                     );
-            let interval = if fast { 200. } else { 500. };
+            // Check each existing tick only while waiting for the opening
+            // sentence. Do not poll rapidly through long jobs or idle time.
+            let opening = v.voice_pending
+                && v.reply_timing.synthesis.is_none()
+                && v.reply_timing
+                    .submitted
+                    .is_some_and(|t| conversation_now() - t < 10_000.);
+            let interval = if opening {
+                0.
+            } else if fast {
+                200.
+            } else {
+                500.
+            };
             if v.polling || (now >= v.last_poll_at && now - v.last_poll_at < interval) {
                 return;
             }
@@ -3942,6 +3968,7 @@ pub fn start() -> Result<(), JsValue> {
                             }
                         });
                     }
+                    let mut text_changed = false;
                     let stream_error = {
                         let mut v = target.borrow_mut();
                         if v.voice_pending && v.snapshot.speech.turn == v.reply_turn {
@@ -3960,6 +3987,7 @@ pub fn start() -> Result<(), JsValue> {
                                 }
                                 None
                             } else {
+                                text_changed = v.speech_queue.changed(&speech.text, speech.done);
                                 v.speech_queue
                                     .update(&speech.text, speech.done)
                                     .err()
@@ -3969,6 +3997,9 @@ pub fn start() -> Result<(), JsValue> {
                             None
                         }
                     };
+                    if text_changed {
+                        wake_speech(&target);
+                    }
                     if let Some(error) = stream_error {
                         stop_audio(&target);
                         message(error);
