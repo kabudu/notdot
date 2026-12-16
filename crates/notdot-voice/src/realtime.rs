@@ -25,6 +25,9 @@ pub struct StreamStats {
     pub committed_segments: u64,
     pub first_audio_ms: u64,
     pub first_partial_ms: u64,
+    /// Final recognition only. Do not retain individual words or scores.
+    #[serde(default)]
+    pub uncertain: bool,
 }
 #[async_trait]
 pub trait StreamingTranscriber: Send {

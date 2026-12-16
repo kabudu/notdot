@@ -56,9 +56,9 @@
   if(interruptMode&&navigator.mediaDevices)Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{}});
   if(interruptMode&&navigator.mediaDevices){
     navigator.mediaDevices.getSupportedConstraints=()=>({echoCancellation:true});
-    navigator.mediaDevices.getUserMedia=async c=>{record('mic-request');if(location.hash==='#interrupt-start-failure'&&count('mic-request')>1)throw Error('Microphone denied');const ec=c&&c.audio&&c.audio.echoCancellation;if(window.gumDelay)await sleep(window.gumDelay);micTracks++;record('mic-open',{ec,listen:!!(c&&c.audio&&c.audio.noiseSuppression)});const track={stopped:false,getSettings:()=>({echoCancellation:fakeAec&&ec===true}),stop(){if(!this.stopped){this.stopped=true;micTracks--;record('mic-stop');}}};return {getAudioTracks:()=>[track],getTracks:()=>[track]};};
+    navigator.mediaDevices.getUserMedia=async c=>{record('mic-request');const ec=c&&c.audio&&c.audio.echoCancellation;if(window.gumDelay)await sleep(window.gumDelay);micTracks++;record('mic-open',{ec,listen:!!(c&&c.audio&&c.audio.noiseSuppression)});const track={stopped:false,getSettings:()=>({echoCancellation:fakeAec&&ec===true}),stop(){if(!this.stopped){this.stopped=true;micTracks--;record('mic-stop');}}};return {getAudioTracks:()=>[track],getTracks:()=>[track]};};
   }
-  Context.prototype.audioWorklet={addModule:async()=>{record('worklet');}};
+  Context.prototype.audioWorklet={addModule:async()=>{record('worklet');if(location.hash==='#interrupt-start-failure')throw Error('Worklet unavailable');}};
   Context.prototype.createMediaStreamSource=function(){return new Node();};
   Context.prototype.close=async function(){this.state='closed';record('context-closed');};
   window.AudioWorkletNode=class extends Node{constructor(){super();this.port={onmessage:null};this.iv=setInterval(()=>{if(this.port.onmessage)this.port.onmessage({data:new Float32Array(1600)});},100);}disconnect(){clearInterval(this.iv);}};
@@ -100,7 +100,7 @@
     if(cmd==='snapshot') return copy(state);
     if(cmd==='capture_status') return copy(state.wake);
     if(cmd==='voice_providers') return [{id:'elevenlabs',name:'ElevenLabs',streaming_transcription:true}];
-    if(cmd==='report_visual'){record('visual',{mode:args.report.mode});return null;}
+    if(cmd==='report_visual'){record('visual',{mode:args.report.mode,timing:args.report.reply_timing});return null;}
     if(cmd==='wake_activity'){record('lease',{ready:args.ready});return null;}
     if(cmd==='model_catalog')return [{model:'gpt-6.1-terra',displayName:'Terra',supportedReasoningEfforts:[{reasoningEffort:'medium',description:'Medium'}]}];
     if(cmd==='voice_catalog')return {voices:[{id:'synthetic',name:'Synthetic',description:'Test adapter'}],next_cursor:null};
@@ -237,11 +237,11 @@
       }
       if(location.hash==='#interrupt-start-failure'){
         await clean();Object.assign(settings,{followup_enabled:false,interrupt_enabled:true});audioDuration=6000;
-        await initial();await until(()=>count('mic-request')>=2);await sleep(1800);
-        ok('a failed microphone start does not poll or repeatedly request permission',count('mic-request')===2&&micTracks===0);
+        await initial();await until(()=>count('worklet')>=1);await sleep(1800);
+        ok('a failed microphone start does not poll or repeatedly request permission',count('mic-request')===1&&micTracks===0);
         ok('microphone failure explains the explicit retry control',document.getElementById('error').textContent.includes('Toggle it off and on'));
         ok('a microphone failure leaves the reply playing',active>0);
-        output.textContent=JSON.stringify({status:'passed',passed,adapters:'production WASM; simulated microphone denial; no microphone'},null,2);return;
+        output.textContent=JSON.stringify({status:'passed',passed,adapters:'production WASM; simulated worklet failure; no microphone'},null,2);return;
       }
       if(location.hash==='#interrupt-unsupported'){
         await clean();Object.assign(settings,{followup_enabled:false,interrupt_enabled:true});audioDuration=3000;
@@ -266,7 +266,7 @@
         ok('interruption saves independently of wake listening',settings.interrupt_enabled&&!settings.wake_enabled);
         Object.assign(settings,{followup_enabled:false,interrupt_enabled:true});audioDuration=6000;
         await reply();
-        ok('listening starts only during a reply, with an echo-cancelled track',log.find(e=>e.event==='mic-open').ec===true&&log.filter(e=>e.event==='interrupt-support').pop().ok===true);
+        ok('interruption uses a verified echo-cancelled track',log.find(e=>e.event==='mic-open').ec===true&&log.filter(e=>e.event==='interrupt-support').pop().ok===true);
         await until(()=>count('interrupt-audio')>3);ok('echo-cancelled audio goes only to the local detector',count('message')===1);
         await until(()=>(orb.getAttribute('aria-label')||'').includes('interrupt with Stop'),3000).catch(e=>{throw Error('orb label was: '+orb.getAttribute('aria-label'))});ok('the orb explains how to interrupt',true);
         let captures=count('interrupt-capture'),plays=count('play'),messages=count('message');
@@ -313,6 +313,18 @@
         await until(()=>count('interrupt-begin')>begins);const endsBefore=count('interrupt-end');settings.microphone_muted=true;await until(()=>count('interrupt-end')>endsBefore);settings.microphone_muted=false;
         await until(()=>count('interrupt-begin')>begins+1,9000);await sleep(1600);window.gumDelay=0;
         ok('a late microphone from an older start is released and the newer one kept',micTracks===1&&count('mic-stop')>=1);
+        await clean();
+        Object.assign(settings,{interrupt_enabled:true,followup_enabled:false});
+        window.replyScript=()=>[[2500,'Five plus seven is twelve.',true]];
+        const mark=log.length;
+        await initial();
+        await until(()=>log.slice(mark).some(e=>e.event==='interrupt-audio'),7000);
+        const order=log.slice(mark).map(e=>e.event);
+        ok('the device warms during generation, but the detector gets no samples before playback',
+          order.includes('mic-open')&&order.indexOf('mic-open')<order.indexOf('synthesize')&&
+          order.indexOf('play')>order.indexOf('synthesize')&&order.indexOf('interrupt-audio')>order.indexOf('play'));
+        window.replyScript=null;
+        pressEscape();
         output.textContent=JSON.stringify({status:'passed',passed,adapters:'production WASM; fake echo-cancelled track; detections injected after capture (synthetic, not acoustic); no microphone or providers'},null,2);return;
       }
       if(location.hash==='#speech-stream'){
@@ -349,6 +361,10 @@
         await until(finished('R1'),20000);await quiet();
         check('every sentence of a long streamed reply plays once, in order',JSON.stringify(played(from,'R1'))===JSON.stringify(sentences('R1')));
         check('only one clip ever plays at a time',maxActive===1&&since(from,'src-replaced-while-playing').length===0);
+        const timing=since(from,'visual').find(e=>e.timing?.playback_startup_ms!=null)?.timing;
+        check('first reply measures generation, synthesis and playback separately',
+          timing?.answer_ms>=290 && timing.synthesis_ms>=110 && timing.playback_startup_ms>=0);
+        report.firstReplyTiming=timing;
         let g=gaps(from);report.gapsInterruptOff=g.map(x=>Math.round(x.excess));
         check('a ready next sentence starts without a polling or IPC gap (<= 40 ms)',g.length===6&&g.every(x=>x.excess<=40));
         check('a synthesis underrun resumes as soon as the clip is ready',g.some(x=>x.underrun));

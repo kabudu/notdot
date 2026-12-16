@@ -62,7 +62,13 @@
  search.value='quiet';search.dispatchEvent(new Event('input',{bubbles:true}));await sleep(50);
  {const shown=[...document.querySelectorAll('#settings-content .settings-section')].filter(s=>!s.hidden);check('matching search feedback',$('settings-search-status').textContent===shown.length+' sections match.'&&shown.length>=2&&!$('reminders-section').hidden);}
  $('settings-search-clear').click();await sleep(50);check('clear restores categories',!$('settings-categories').hidden&&!search.value);
- $('settings-category-voice').click();if(!$('voice-section').open)$('voice-section').querySelector('summary').click();$('load-voices').click();await sleep(100);$('voice-toggle').click();await sleep(80);
+ $('settings-category-voice').click();if(!$('voice-section').open)$('voice-section').querySelector('summary').click();const cv=$('codex-voice'), backup=$('stt-provider').value;
+ check('Codex recognition starts off with a visible switch',!cv.checked&&shown(cv.nextElementSibling)&&$('codex-fallback').hidden);
+ cv.click();
+ check('Codex explains the unchanged backup',cv.checked&&shown($('codex-fallback'))&&$('recognition-label').textContent.includes('Backup')&&$('stt-provider').value===backup);
+ cv.click();
+ check('Codex opt out keeps recognition choice',!cv.checked&&$('codex-fallback').hidden&&$('stt-provider').value===backup);
+ $('load-voices').click();await sleep(100);$('voice-toggle').click();await sleep(80);
  check('voice picker expands',$('voice-toggle').getAttribute('aria-expanded')==='true'&&!$('voice-popup').hidden);
  check('voice search appears for eight voices',!$('voice-search-label').hidden);
  const toggle=rect($('voice-toggle')),preview=rect($('preview-voice'));

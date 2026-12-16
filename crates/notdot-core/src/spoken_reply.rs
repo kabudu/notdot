@@ -27,6 +27,24 @@ impl SpokenReply {
             ..Self::default()
         }
     }
+    /// A hint to refresh the view once, not permission to speak. The
+    /// sentence parser still checks abbreviations, lists and other boundaries.
+    pub fn opening_ready(&self) -> bool {
+        if self.failed || self.text.is_empty() {
+            return false;
+        }
+        if self.done || self.text.len() > 600 {
+            return true;
+        }
+        let mut punctuation = false;
+        for c in self.text.chars() {
+            if matches!(c, '。' | '？' | '！') || (punctuation && c.is_whitespace()) {
+                return true;
+            }
+            punctuation = matches!(c, '.' | '?' | '!');
+        }
+        false
+    }
     pub fn event(&mut self, event: &Value) {
         let p = &event["params"];
         if p["turnId"].as_str().is_some_and(|id| id != self.turn) {
@@ -80,6 +98,18 @@ impl SpokenReply {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn opening_hint_waits_for_a_boundary_or_a_finished_answer() {
+        let mut reply = SpokenReply::default();
+        reply.start("t");
+        reply.text = "The value is 1.".into();
+        assert!(!reply.opening_ready());
+        reply.text.push_str("5. More");
+        assert!(reply.opening_ready());
+        reply.failed = true;
+        assert!(!reply.opening_ready());
+        assert!(SpokenReply::immediate("t".into(), "14".into()).opening_ready());
+    }
     #[test]
     fn commentary_and_other_turns_never_enter_spoken_text() {
         let mut s = SpokenReply::default();

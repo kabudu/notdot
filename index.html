@@ -185,7 +185,15 @@
         </option>
        </select>
       </label>
-      <label>Speech recognition
+      <label class="switch-row">
+       <span class="switch-copy"><span id="codex-voice-label">Codex voice recognition · experimental</span>
+        <span class="switch-description" id="codex-voice-info">Send recordings, including dictated notes, to Astra through your ChatGPT sign-in. Recognition starts when you finish speaking and may use your Codex allowance. ElevenLabs still speaks replies.</span>
+       </span>
+       <input id="codex-voice" type="checkbox" role="switch" aria-labelledby="codex-voice-label" aria-describedby="codex-voice-info codex-fallback"/>
+       <span aria-hidden="true" class="switch-track"></span>
+      </label>
+      <p class="hint" id="codex-fallback" hidden>Your backup handles interruptions, approvals and trusted members. It also takes over if Codex can’t start. <span id="codex-voice-status" role="status"></span></p>
+      <label><span id="recognition-label">Speech recognition</span>
        <select id="stt-provider"><option value="voice">Use my voice service</option><option value="deepgram">Deepgram Flux · experimental</option></select>
       </label>
       <div id="deepgram-settings" hidden>
@@ -507,7 +515,7 @@
      </summary>
      <div class="settings-body">
       <p class="hint">
-       Say “Make a shopping list”, “Add oat milk to that list”, “Take a note” or “Read my packing list”. Notes stay on this computer, apart from memories and reminders, and are not sent to Codex. Each person added in People and voices has their own.
+       Say “Make a shopping list”, “Add oat milk to that list”, “Take a note” or “Read my packing list”. Each person’s notes are saved on this computer. Your recognition service hears dictation, including Codex if you turn on Codex voice recognition.
       </p>
       <p class="hint">
        Before anyone teaches notdot their voice, whoever uses this unlocked computer can use these notes, as with memories. Once voices are set up, notes need a recognised voice. Voice matching is not a password.

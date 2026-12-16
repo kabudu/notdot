@@ -12,23 +12,32 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 #[wasm_bindgen(inline_js = r#"
 let active = null, guarded = false;
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
-export async function interruptSupport() {
+const constraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+export function releaseProbe(stream) {
+  if (stream) for (const track of stream.getTracks()) track.stop();
+}
+export async function interruptSupport(retain) {
   try {
     const supported = navigator.mediaDevices?.getSupportedConstraints?.() || {};
     if (!supported.echoCancellation) return 'unsupported: no echoCancellation constraint';
     if (typeof AudioWorkletNode === 'undefined') return 'unsupported: no AudioWorklet';
     let expired = false;
     await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
-    const request = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+    const request = navigator.mediaDevices.getUserMedia(constraints);
     request.then(stream => { if (expired) for (const track of stream.getTracks()) track.stop(); }, () => {});
     let stream;
     try { stream = await bounded('microphone check', request, 5000); }
     catch (error) { expired = true; throw error; }
     try {
       const settings = stream.getAudioTracks()[0]?.getSettings?.() || {};
+      if (retain && settings.echoCancellation === true) {
+        const checked = stream;
+        stream = null;
+        return checked;
+      }
       return settings.echoCancellation === true ? 'ok' : 'unsupported: track reports echoCancellation=' + settings.echoCancellation;
     } finally {
-      for (const track of stream.getTracks()) track.stop();
+      releaseProbe(stream);
     }
   } catch (error) {
     return 'unsupported: ' + (error && error.name || error);
@@ -47,19 +56,20 @@ async function teardown(state) {
   if (state.stream) for (const t of state.stream.getTracks()) t.stop();
   if (state.context && state.context.state !== 'closed') await bounded('audio close', state.context.close(), 2000).catch(() => {});
 }
-export async function interruptStart(session, onDetect) {
+export async function interruptStart(session, onDetect, checked, prime) {
   const previous = active;
-  const state = { session, stream: null, context: null, node: null, busy: 0, stopped: false };
+  const state = { session, prime, stream: checked, context: null, node: null, busy: 0, stopped: false };
   active = state;
   if (previous) await teardown(previous);
   if (state.stopped || active !== state) return false;
   try {
-    await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
-    if (state.stopped) return false;
-    const request = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    // A stream that arrives after this attempt ended is released at once.
-    request.then(stream => { if (state.stopped) for (const t of stream.getTracks()) t.stop(); }, () => {});
-    state.stream = await bounded('microphone', request, 5000);
+    if (!state.stream) {
+      await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
+      if (state.stopped) return false;
+      const request = navigator.mediaDevices.getUserMedia(constraints);
+      request.then(stream => { if (state.stopped) releaseProbe(stream); }, () => {});
+      state.stream = await bounded('microphone', request, 5000);
+    }
     if (state.stopped || state.stream.getAudioTracks()[0]?.getSettings?.().echoCancellation !== true) {
       await teardown(state);
       return false;
@@ -75,46 +85,113 @@ export async function interruptStart(session, onDetect) {
     await teardown(state);
     throw error;
   }
+  // Serialize native detection. Absorb short scheduling stalls without
+  // dropping a consonant or joining two unrelated pieces of speech.
+  const pending = [];
+  async function drain() {
+    state.busy = true;
+    try {
+      while (!state.stopped && pending.length) {
+        const samples = Array.from(pending.shift());
+        const heard = await invoke('interrupt_audio', {session, samples, guarded});
+        if (state.stopped) return;
+        if (heard === 'complete') { await teardown(state); return; }
+        if (heard === true && !state.detected) { state.detected = true; onDetect(); }
+      }
+    } catch (_) { await teardown(state); }
+    finally { pending.length = 0; state.busy = false; }
+  }
   state.node.port.onmessage = ({ data }) => {
-    // One ordered chunk in flight; overload drops audio instead of queuing it.
-    if (state.stopped || state.busy >= 1) return;
-    state.busy++;
-    invoke('interrupt_audio', { session, samples: Array.from(data), guarded })
-      .then(heard => { if (heard === 'complete') { teardown(state); } else if (heard === true && !state.stopped && !state.detected) { state.detected = true; onDetect(); } })
-      .catch(() => { teardown(state); })
-      .finally(() => { state.busy--; });
+    if (state.stopped) return;
+    // WebKit may supply zero-filled buffers during a Mac device switch.
+    // Discard pre-roll locally until playback begins, even on timeout.
+    // If speech was already present during warm-up, wait for a fresh
+    // onset. Preserve only levels, never the pre-playback samples. Six
+    // quiet 100 ms blocks avoid rearming between words in the background.
+    if (state.prime || state.quietNeeded) {
+      let power = 0;
+      for (const sample of data) power += sample * sample;
+      const rms = Math.sqrt(power / data.length);
+      if (state.prime) {
+        state.flowing ||= !navigator.userAgent?.includes('Macintosh') || rms > 0;
+        state.peak = Math.max(state.peak || 0, rms);
+      }
+      if (rms > .02 || (state.quietNeeded && rms > .006)) state.quietNeeded = 6;
+      else if (state.quietNeeded) state.quietNeeded--;
+      if (state.prime) return;
+      // A much louder new voice can cut in over steady background sound.
+      // Otherwise keep the native session alive with silence alone.
+      if (rms > state.peak * 3) state.quietNeeded = 0;
+      if (state.quietNeeded) data.fill(0);
+    }
+    if (pending.length >= 3) {
+      pending.length = 0;
+      void teardown(state);
+      return;
+    }
+    pending.push(data);
+    if (!state.busy) void drain();
   };
   return true;
 }
 export async function interruptStop() {
   if (active) await teardown(active);
 }
+export function interruptArm() { if (active) active.prime = false; }
+export function interruptPriming() { return !!active && !active.flowing; }
 export function interruptActive() { return active !== null; }
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = interruptSupport)]
-    fn interrupt_support() -> js_sys::Promise;
+    fn interrupt_support(retain: bool) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = releaseProbe)]
+    fn release_probe(stream: &JsValue);
+    #[wasm_bindgen(js_name = interruptPriming)]
+    pub fn priming() -> bool;
+    #[wasm_bindgen(js_name = interruptArm)]
+    pub fn arm();
     #[wasm_bindgen(js_name = interruptGuard)]
     fn interrupt_guard(value: bool);
     #[wasm_bindgen(js_name = interruptStart)]
-    fn interrupt_start(session: &str, on_detect: &js_sys::Function) -> js_sys::Promise;
+    fn interrupt_start(
+        session: &str,
+        on_detect: &js_sys::Function,
+        checked: JsValue,
+        prime: bool,
+    ) -> js_sys::Promise;
     #[wasm_bindgen(js_name = interruptStop)]
     fn interrupt_stop() -> js_sys::Promise;
     #[wasm_bindgen(js_name = interruptActive)]
     fn interrupt_active() -> bool;
 }
 
-/// Check this webview once per session, then report it natively.
-pub async fn check_support() -> Result<bool, String> {
-    let result = JsFuture::from(interrupt_support())
+/// The first reply can hand its already checked track to the worklet.
+/// Cancellation, a stale turn or a failed native check drops it here.
+#[derive(Default)]
+pub struct Probe(JsValue);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        release_probe(&self.0);
+    }
+}
+
+async fn check_support(probe: Option<&mut Probe>) -> Result<bool, String> {
+    let result = JsFuture::from(interrupt_support(probe.is_some()))
         .await
-        .map_err(crate::js_error)?
-        .as_string()
-        .unwrap_or_default();
-    let ok = result == "ok";
+        .map_err(crate::js_error)?;
+    let detail = if let Some(probe) = probe
+        && result.is_object()
+    {
+        probe.0 = result;
+        "ok".to_owned()
+    } else {
+        result.as_string().unwrap_or_default()
+    };
+    let ok = detail == "ok";
     call(
         "interrupt_support",
-        json!({"echoCancellation": ok, "detail": result}),
+        json!({"echoCancellation": ok, "detail": detail}),
     )
     .await?;
     Ok(ok)
@@ -147,7 +224,22 @@ pub fn wanted(view: &Shared) -> bool {
         && v.confirmation_listening.is_none()
         && v.update_listening.is_none()
         && !crate::dialog("panel").open()
-        && speaking(&v)
+        && (speaking(&v) || preparing(&v))
+}
+// Start the device switch during inference. Stay below the native first-packet
+// idle lease even for a slow turn. The worklet discards every pre-roll block.
+fn preparing(v: &crate::View) -> bool {
+    v.speech_worker
+        && v.speech_started.is_none()
+        && !v.reply_turn.is_empty()
+        && v.snapshot.speech.turn == v.reply_turn
+        && !v.snapshot.speech.failed
+        && v.snapshot.session_pending.is_none()
+        && v.snapshot.settings_pending.is_none()
+        && v.reply_timing.submitted.is_some_and(|start| {
+            let age = crate::conversation_now() - start;
+            (500.0..12_500.0).contains(&age)
+        })
 }
 /// Only a companion reply owns an interruptible turn. Opening a microphone
 /// over a confirmation, receipt or preview can reconfigure the output device
@@ -158,7 +250,8 @@ fn speaking(v: &crate::View) -> bool {
 
 /// Probe before the first reply starts. Do not change the audio route in the
 /// middle of a clip, or compete with the separate approval capture.
-pub async fn prepare_reply(view: &Shared) {
+pub async fn prepare_reply(view: &Shared) -> Probe {
+    let mut probe = Probe::default();
     {
         let mut v = view.borrow_mut();
         let s = &v.snapshot;
@@ -172,34 +265,49 @@ pub async fn prepare_reply(view: &Shared) {
             || v.update_listening.is_some()
             || crate::dialog("panel").open()
         {
-            return;
+            return probe;
         }
         v.interrupt_checking = true;
     }
-    let ok = check_support().await.ok();
+    let ok = check_support(Some(&mut probe)).await.ok();
     let mut v = view.borrow_mut();
     if v.snapshot.settings.interrupt_enabled {
         v.interrupt_supported = ok;
     }
     v.interrupt_checking = false;
+    probe
 }
 
 /// Start, keep or stop listening to match the current state. Called each tick.
 pub fn sync(view: &Shared) {
+    sync_checked(view, Probe::default(), false);
+}
+pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
     let name = view.borrow().snapshot.settings.name.clone();
     interrupt_guard(says_name(&view.borrow().playing_text, &name));
     let want = wanted(view);
+    let prime = prime || preparing(&view.borrow());
     let running = interrupt_active() || view.borrow().interrupt_starting;
     if want && !running {
+        let generation = view.borrow().generation;
+        view.borrow_mut().interrupt_start_cancelled = false;
         view.borrow_mut().interrupt_starting = true;
         let target = view.clone();
         spawn_local(async move {
-            let generation = target.borrow().generation;
+            // A quick mute/unmute can cancel a pending getUserMedia request
+            // without changing turns. Its late result says nothing about support.
+            let stale = || {
+                target.borrow().generation != generation
+                    || target.borrow().interrupt_start_cancelled
+            };
             let started = async {
+                if stale() || !wanted(&target) {
+                    return Ok(());
+                }
                 let turn = target.borrow().snapshot.speech.turn.clone();
-                let session = call("interrupt_begin", json!({"turn":turn})).await?;
+                let session = call("interrupt_begin", json!({"turn":turn,"prime":prime})).await?;
                 let session = session.as_string().ok_or("No session")?;
-                if !wanted(&target) {
+                if stale() || !wanted(&target) {
                     stop_listening().await;
                     return Ok(());
                 }
@@ -209,16 +317,19 @@ pub fn sync(view: &Shared) {
                         hold(&view);
                     }
                 });
+                let prime = prime && !target.borrow().interrupt_armed;
                 let ok = JsFuture::from(interrupt_start(
                     &session,
                     on_detect.as_ref().unchecked_ref(),
+                    std::mem::take(&mut probe.0),
+                    prime,
                 ))
                 .await
                 .map_err(crate::js_error)?;
                 if ok.as_bool() != Some(true) {
                     return Err("Echo cancellation was not available".to_string());
                 }
-                if !wanted(&target) {
+                if stale() || !wanted(&target) {
                     stop_listening().await;
                     return Ok(());
                 }
@@ -229,7 +340,7 @@ pub fn sync(view: &Shared) {
             .await;
             target.borrow_mut().interrupt_starting = false;
             if let Err(error) = started
-                && target.borrow().generation == generation
+                && !stale()
                 && wanted(&target)
             {
                 {
@@ -252,6 +363,7 @@ pub fn sync(view: &Shared) {
     }
 }
 pub fn stop(view: &Shared) {
+    view.borrow_mut().interrupt_start_cancelled = true;
     view.borrow_mut().interrupt_session = None;
     spawn_local(stop_listening());
 }
@@ -277,6 +389,20 @@ pub fn tick(view: &Shared, snapshot: &crate::Snapshot) {
     if stalled {
         resume(view, Some("I didn't hear a request, so I'll carry on."));
     }
+    if preparing(&view.borrow())
+        && view.borrow().interrupt_supported.is_none()
+        && !view.borrow().interrupt_checking
+        && snapshot.settings.interrupt_enabled
+    {
+        let target = view.clone();
+        let generation = target.borrow().generation;
+        spawn_local(async move {
+            let probe = prepare_reply(&target).await;
+            if target.borrow().generation == generation && wanted(&target) {
+                sync_checked(&target, probe, true);
+            }
+        });
+    }
     sync(view);
 }
 /// The orb's accessible name while interruption listening or a hold is on.
@@ -289,7 +415,7 @@ pub fn label(view: &Shared, snapshot: &crate::Snapshot) {
             "aria-label",
             "Listening. Paused my reply. Say your request, or Stop. Escape cancels.",
         );
-    } else if v.interrupt_session.is_some() {
+    } else if v.interrupt_session.is_some() && v.interrupt_armed {
         let _ = orb.set_attribute(
             "aria-label",
             "Speaking. You can interrupt with Stop or a new request. Escape stops.",
@@ -490,7 +616,7 @@ pub fn install(view: &Shared) {
                 target.borrow_mut().interrupt_checking = true;
                 let checked = target.clone();
                 spawn_local(async move {
-                    let ok = check_support().await.ok();
+                    let ok = check_support(None).await.ok();
                     {
                         let mut v = checked.borrow_mut();
                         v.interrupt_supported = ok;

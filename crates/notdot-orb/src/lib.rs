@@ -11,8 +11,10 @@ mod orb_renderer;
 mod settings_navigation;
 mod shader_renderer;
 mod speakers;
+mod speech_onset;
 mod speech_pipeline;
 mod speech_queue;
+mod speech_stream;
 mod update_panel;
 mod visual_state;
 use serde::{Deserialize, Serialize};
@@ -58,6 +60,12 @@ export function watchClip(audio) {
     audio.addEventListener('emptied', reset);
 }
 export function playbackStats() { return {...playback}; }
+let openingTick;
+export function listenOpening(f){
+  openingTick = () => f(true);
+  return window.__TAURI__.event.listen('reply-opening', openingTick);
+}
+export function retryOpening(){ if (openingTick) queueMicrotask(openingTick); }
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
@@ -121,6 +129,10 @@ extern "C" {
     #[wasm_bindgen(js_name=playbackStats)]
     fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
+    #[wasm_bindgen(js_name=retryOpening)]
+    fn retry_opening();
+    #[wasm_bindgen(js_name=listenOpening)]
+    fn listen_opening(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
     fn listen_capture(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=installOrbControls)]
@@ -141,6 +153,8 @@ struct Settings {
     voice_provider: String,
     speech_language: String,
     stt_provider: String,
+    #[serde(default)]
+    codex_voice: bool,
     voice_name: String,
     memory_enabled: bool,
     #[serde(default)]
@@ -190,6 +204,8 @@ struct Snapshot {
     key_checking: bool,
     key_authorized: bool,
     stt_ready: bool,
+    #[serde(default)]
+    codex_voice_status: Option<String>,
     window_visible: bool,
     version: String,
     desktop_launch_supported: bool,
@@ -257,8 +273,35 @@ struct EncodedAudio {
     data: String,
     mime: String,
 }
+/// Monotonic boundaries for the first spoken sentence only. Later requests
+/// can complete out of order while the first sentence is playing.
+#[derive(Default)]
+struct ReplyTiming {
+    submitted: Option<f64>,
+    accepted: Option<f64>,
+    synthesis: Option<f64>,
+    received: Option<f64>,
+    playing: Option<f64>,
+}
+
+impl ReplyTiming {
+    fn report(&self) -> Value {
+        let elapsed = |start: Option<f64>, end: Option<f64>| {
+            start.zip(end).map(|(a, b)| (b - a).round() as u64)
+        };
+        json!({
+            "submit_ms": elapsed(self.submitted, self.accepted),
+            "accepted_to_synthesis_ms": elapsed(self.accepted, self.synthesis),
+            "answer_ms": elapsed(self.submitted, self.synthesis),
+            "synthesis_ms": elapsed(self.synthesis, self.received),
+            "playback_startup_ms": elapsed(self.received, self.playing)
+        })
+    }
+}
+
 #[derive(Default)]
 struct View {
+    reply_timing: ReplyTiming,
     snapshot: Snapshot,
     conversation: conversation::Conversation,
     recording: Option<web_sys::MediaRecorder>,
@@ -288,6 +331,7 @@ struct View {
     audio_ended: Option<Closure<dyn FnMut()>>,
     speech_worker: bool,
     polling: bool,
+    opening_pending: bool,
     native_manual: bool,
     capture_token: Option<String>,
     /// The capture this window just ended. The native status can report it as
@@ -336,6 +380,8 @@ struct View {
     interrupt_session: Option<String>,
     interrupt_callback: Option<Closure<dyn FnMut()>>,
     interrupt_starting: bool,
+    interrupt_start_cancelled: bool,
+    interrupt_armed: bool,
     /// This webview's echo cancellation, checked once per session.
     interrupt_supported: Option<bool>,
     interrupt_checking: bool,
@@ -351,6 +397,17 @@ fn document() -> web_sys::Document {
     window().document().expect("notdot document exists")
 }
 fn show_stt_fields() {
+    let codex = input("codex-voice").checked();
+    element("recognition-label").set_text_content(Some(if codex {
+        "Backup speech recognition"
+    } else {
+        "Speech recognition"
+    }));
+    if codex {
+        let _ = element("codex-fallback").remove_attribute("hidden");
+    } else {
+        let _ = element("codex-fallback").set_attribute("hidden", "");
+    }
     if select("stt-provider").value() == "deepgram" {
         let _ = element("deepgram-settings").remove_attribute("hidden");
     } else {
@@ -1446,6 +1503,7 @@ fn open_panel(view: &Shared) {
     select("provider").set_value(&s.voice_provider);
     select("speech-language").set_value(&s.speech_language);
     select("stt-provider").set_value(&s.stt_provider);
+    input("codex-voice").set_checked(s.codex_voice);
     show_stt_fields();
     render_voice_options(view, &s.voice_id, &s.voice_name);
     apply_theme(s.hue);
@@ -1590,6 +1648,7 @@ fn stop_audio(view: &Shared) {
     v.interrupt_token = None;
     v.playing_text.clear();
     if v.interrupt_session.take().is_some() || v.interrupt_starting || held {
+        v.interrupt_start_cancelled = true;
         spawn_local(async {
             interruption::stop_listening().await;
         });
@@ -1619,9 +1678,10 @@ fn stop_audio(view: &Shared) {
     v.reply_turn.clear();
     v.speech_queue = speech_queue::SpeechQueue::default();
     for (url, _) in v.speech_pipeline.drain() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     v.speech_error = None;
+    v.interrupt_armed = false;
     v.speech_started = None;
     v.speech_worker = false;
     v.speech_end = None;
@@ -1646,7 +1706,7 @@ fn stop_audio(view: &Shared) {
         audio.load();
     }
     if let Some(url) = v.audio_url.take() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     // Let a waiting speech loop see the cancellation now, not at its next tick.
     let wake = v.speech_wake.take();
@@ -1737,11 +1797,12 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
     let stream = {
         let mut v = view.borrow_mut();
         for (url, _) in v.speech_pipeline.drain() {
-            let _ = web_sys::Url::revoke_object_url(&url);
+            speech_stream::release_clip(&url);
         }
         v.speech_pipeline = speech_pipeline::Pipeline::default();
         v.speech_stream += 1;
         v.speech_error = None;
+        v.interrupt_armed = false;
         v.speech_started = None;
         v.speech_stream
     };
@@ -1798,10 +1859,11 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
         }
         if let Some((url, sentence)) = next {
             let first_sentence = view.borrow().speech_started.is_none();
+            let mut probe = interruption::Probe::default();
             if first_sentence {
-                interruption::prepare_reply(&view).await;
+                probe = interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                     return Ok(());
                 }
             }
@@ -1812,18 +1874,38 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             }
             // Give echo cancellation a bounded head start before the first
             // sample. Never wait on a device or permission prompt indefinitely.
-            interruption::sync(&view);
-            for _ in 0..25 {
-                if !first_sentence || !view.borrow().interrupt_starting {
+            interruption::sync_checked(&view, probe, first_sentence);
+            // A connected worklet can precede the device route change. Wait for
+            // its first 100 ms block, with a hard limit for silent devices.
+            // Timers can be coalesced under load. Count elapsed time rather
+            // than assuming every 10 ms timer fires on schedule.
+            let deadline = conversation_now() + 800.;
+            while conversation_now() < deadline {
+                if !first_sentence
+                    || view.borrow().generation != generation
+                    || (!view.borrow().interrupt_checking
+                        && !view.borrow().interrupt_starting
+                        && !interruption::priming())
+                {
                     break;
                 }
                 speech_delay(10).await?;
             }
             if view.borrow().generation != generation {
-                let _ = web_sys::Url::revoke_object_url(&url);
+                speech_stream::release_clip(&url);
                 return Ok(());
             }
+            if first_sentence {
+                view.borrow_mut().interrupt_armed = true;
+                interruption::arm();
+            }
             start_clip(&view, url).await?;
+            if first_sentence {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.playing = Some(conversation_now());
+                }
+            }
             // Native synthesis already paused wake listening; this keeps the
             // lease down without putting an IPC round trip between sentences.
             spawn_local(async {
@@ -1848,22 +1930,48 @@ fn synthesize_sentence(
 ) {
     spawn_local(async move {
         let result = async {
-            let value = call("speak", json!({"text":text,"previous":previous})).await?;
-            prepare_clip(value)
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation != generation || v.speech_stream != stream {
+                    return Err("Reply cancelled".to_owned());
+                }
+                v.reply_timing.synthesis = Some(conversation_now());
+            }
+            let value = if seq == 0 {
+                JsFuture::from(speech_stream::first_speech(&text, previous))
+                    .await
+                    .map_err(js_error)?
+            } else {
+                call("speak", json!({"text":text,"previous":previous})).await?
+            };
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.received = Some(conversation_now());
+                }
+            }
+            if let Some(url) = value.as_string().filter(|u| u.starts_with("blob:")) {
+                Ok(url)
+            } else if let Some(blob) = value.dyn_ref::<web_sys::Blob>() {
+                let softened = speech_onset::first_clip(blob.clone()).await;
+                web_sys::Url::create_object_url_with_blob(&softened).map_err(js_error)
+            } else {
+                prepare_clip(value, seq == 0).await
+            }
         }
         .await;
         {
             let mut v = view.borrow_mut();
             if v.generation != generation || v.speech_stream != stream {
                 if let Ok(url) = result {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                 }
                 return;
             }
             match result {
                 Ok(url) => {
                     if let Err((url, _)) = v.speech_pipeline.complete(seq, (url, text)) {
-                        let _ = web_sys::Url::revoke_object_url(&url);
+                        speech_stream::release_clip(&url);
                     }
                 }
                 Err(error) => v.speech_error = Some(error),
@@ -1873,7 +1981,7 @@ fn synthesize_sentence(
     });
 }
 /// Decode synthesized audio into a blob URL, ready to play.
-fn prepare_clip(value: JsValue) -> Result<String, String> {
+async fn prepare_clip(value: JsValue, first: bool) -> Result<String, String> {
     let clip: EncodedAudio = serde_wasm_bindgen::from_value(value).map_err(|e| e.to_string())?;
     let binary = window().atob(&clip.data).map_err(js_error)?;
     let bytes: Vec<u8> = binary.chars().map(|c| c as u8).collect();
@@ -1883,6 +1991,11 @@ fn prepare_clip(value: JsValue) -> Result<String, String> {
     options.set_type(&clip.mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &options)
         .map_err(js_error)?;
+    let blob = if first {
+        speech_onset::first_clip(blob).await
+    } else {
+        blob
+    };
     web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)
 }
 /// Play a prepared clip on the single playback element.
@@ -1908,16 +2021,17 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
     }
     view.borrow_mut().meter.clear_playback();
     watch_clip(&audio);
+    speech_stream::prepare_player(&audio, &url);
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
-        if let Some(old) = v.audio_url.replace(url) {
-            let _ = web_sys::Url::revoke_object_url(&old);
+        if let Some(old) = v.audio_url.replace(url.clone()) {
+            speech_stream::release_clip(&old);
         }
         v.audio = Some(audio.clone());
     }
     view.borrow_mut().meter.playback(&audio).map_err(js_error)?;
-    JsFuture::from(audio.play().map_err(js_error)?)
+    JsFuture::from(speech_stream::play_clip(&audio, &url))
         .await
         .map_err(js_error)?;
     Ok(())
@@ -1927,7 +2041,11 @@ async fn play_encoded(view: Shared, value: JsValue, generation: u64) -> Result<(
     if view.borrow().generation != generation {
         return Ok(());
     }
-    let url = prepare_clip(value)?;
+    let url = prepare_clip(value, true).await?;
+    if view.borrow().generation != generation {
+        speech_stream::release_clip(&url);
+        return Ok(());
+    }
     start_clip(&view, url).await
 }
 async fn submit_clip(
@@ -2036,6 +2154,10 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
     view.borrow_mut().conversation.close();
     let request = format!("voice-{:.0}-{generation}", js_sys::Date::now());
     view.borrow_mut().request_id = Some(request.clone());
+    view.borrow_mut().reply_timing = ReplyTiming {
+        submitted: Some(conversation_now()),
+        ..Default::default()
+    };
     let turn = call(
         "send_message",
         json!({"text":text,"requestId":request,"captureToken":capture_token}),
@@ -2055,6 +2177,7 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
             return Ok(());
         }
         v.voice_pending = true;
+        v.reply_timing.accepted = Some(conversation_now());
         v.reply_turn = turn;
         v.speech_queue = speech_queue::SpeechQueue::default();
     }
@@ -2680,6 +2803,9 @@ pub fn start() -> Result<(), JsValue> {
         apply_theme(hue);
     });
     let target = view.clone();
+    on(element("codex-voice").as_ref(), "change", |_| {
+        show_stt_fields()
+    });
     on(element("stt-provider").as_ref(), "change", |_| {
         show_stt_fields();
     });
@@ -3005,6 +3131,7 @@ pub fn start() -> Result<(), JsValue> {
         }
         settings.speech_language = select("speech-language").value();
         settings.stt_provider = select("stt-provider").value();
+        settings.codex_voice = input("codex-voice").checked();
         settings.memory_enabled = input("memory").checked();
         settings.session_control = if input("session-direct").checked() {
             "when_asked"
@@ -3317,7 +3444,7 @@ pub fn start() -> Result<(), JsValue> {
     capture_callback.forget();
     let target = view.clone();
     let first = Rc::new(RefCell::new(true));
-    let tick = Closure::<dyn FnMut()>::new(move || {
+    let tick = Closure::<dyn FnMut(bool)>::new(move |notified: bool| {
         {
             let mut v = target.borrow_mut();
             let now = js_sys::Date::now();
@@ -3328,8 +3455,27 @@ pub fn start() -> Result<(), JsValue> {
                         v.snapshot.wake["phase"].as_str(),
                         Some("listening" | "capturing")
                     );
-            let interval = if fast { 200. } else { 500. };
-            if v.polling || (now >= v.last_poll_at && now - v.last_poll_at < interval) {
+            // Check each existing tick only while waiting for the opening
+            // sentence. Do not poll rapidly through long jobs or idle time.
+            let opening = v.voice_pending
+                && v.reply_timing.synthesis.is_none()
+                && v.reply_timing
+                    .submitted
+                    .is_some_and(|t| conversation_now() - t < 10_000.);
+            let interval = if opening {
+                0.
+            } else if fast {
+                200.
+            } else {
+                500.
+            };
+            // A reply event can arrive while a stale snapshot is in flight.
+            // Coalesce signals and refresh immediately after the pending read.
+            if v.polling {
+                v.opening_pending |= notified;
+                return;
+            }
+            if !notified && now >= v.last_poll_at && now - v.last_poll_at < interval {
                 return;
             }
             v.last_poll_at = now;
@@ -3533,6 +3679,11 @@ pub fn start() -> Result<(), JsValue> {
                     )));
                     let _ = element("authorize-key")
                         .toggle_attribute_with_force("hidden", snapshot.key_authorized);
+                    let status = element("codex-voice-status");
+                    let line = snapshot.codex_voice_status.as_deref().unwrap_or_default();
+                    if status.text_content().as_deref() != Some(line) {
+                        status.set_text_content(Some(line));
+                    }
                     if !element("authorize-stt-key").has_attribute("disabled") {
                         element("stt-key-status").set_text_content(Some(if snapshot.stt_ready && snapshot.settings.stt_provider=="deepgram" {"Deepgram is ready."}else{"Already saved a Deepgram key? Allow access above. Otherwise, enter a new key."}));
                     }
@@ -3864,6 +4015,7 @@ pub fn start() -> Result<(), JsValue> {
                             }
                         });
                     }
+                    let mut text_changed = false;
                     let stream_error = {
                         let mut v = target.borrow_mut();
                         if v.voice_pending && v.snapshot.speech.turn == v.reply_turn {
@@ -3877,11 +4029,12 @@ pub fn start() -> Result<(), JsValue> {
                                 if !v.speech_pipeline.idle() {
                                     v.speech_stream += 1;
                                     for (url, _) in v.speech_pipeline.drain() {
-                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                        speech_stream::release_clip(&url);
                                     }
                                 }
                                 None
                             } else {
+                                text_changed = v.speech_queue.changed(&speech.text, speech.done);
                                 v.speech_queue
                                     .update(&speech.text, speech.done)
                                     .err()
@@ -3891,6 +4044,9 @@ pub fn start() -> Result<(), JsValue> {
                             None
                         }
                     };
+                    if text_changed {
+                        wake_speech(&target);
+                    }
                     if let Some(error) = stream_error {
                         stop_audio(&target);
                         message(error);
@@ -3932,13 +4088,22 @@ pub fn start() -> Result<(), JsValue> {
                 }
                 Err(e) => message(e),
             }
-            target.borrow_mut().polling = false;
+            let mut v = target.borrow_mut();
+            v.polling = false;
+            if std::mem::take(&mut v.opening_pending) {
+                retry_opening();
+            }
         });
     });
     window().set_interval_with_callback_and_timeout_and_arguments_0(
         tick.as_ref().unchecked_ref(),
         100,
     )?;
+    // The interval remains a fallback if the event subscription fails.
+    let opening = listen_opening(tick.as_ref().unchecked_ref());
+    spawn_local(async move {
+        let _ = JsFuture::from(opening).await;
+    });
     tick.forget();
     onboarding::install(&view);
     animate(canvas, view)?;
@@ -4266,7 +4431,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"reply_timing":v.reply_timing.report(),"first_clip":serde_wasm_bindgen::from_value::<Value>(speech_stream::first_clip_stats()).ok(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });
@@ -4494,4 +4659,22 @@ async fn review_memories() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn reply_timing_only_counts_completed_stages() {
+    let mut timing = ReplyTiming {
+        submitted: Some(100.0),
+        accepted: Some(160.0),
+        synthesis: Some(1100.0),
+        ..Default::default()
+    };
+    assert_eq!(timing.report()["answer_ms"], 1000);
+    assert!(timing.report()["synthesis_ms"].is_null());
+    timing.received = Some(1420.0);
+    timing.playing = Some(1560.0);
+    assert_eq!(
+        timing.report(),
+        json!({"submit_ms":60,"accepted_to_synthesis_ms":940,"answer_ms":1000, "synthesis_ms":320, "playback_startup_ms":140})
+    );
 }

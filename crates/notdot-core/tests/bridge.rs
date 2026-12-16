@@ -1247,6 +1247,8 @@ for line in sys.stdin:
   # OpenAI's built-in tools stay off whatever the preferences say.
   assert c['features']['browser_use'] is False and c['features']['computer_use'] is False
   host=c.get('mcp_servers',{{}}).get('notdot_host')
+  for required in ['read_notdot_settings','prepare_settings_change','prepare_chat_action','ReadOnly permits status only','Only host acknowledgement confirms a save','Acceptance does not mean completion']:
+   assert required in i, required
   if expected=='none':
    assert host is None or host=={{'enabled':False}}, host
    assert 'notdot_host' not in i.replace("notdot's own browser and desktop control are off",'')
