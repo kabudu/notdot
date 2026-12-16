@@ -98,3 +98,36 @@ function player() {
   await assert.rejects(reply,/No voice key/);
 }
 console.log('Progressive playback ordering, short clip, disposal and provider failures passed.');
+for (const scenario of ['recover','cancel','partial','abort','oversize','replaced']) {
+  const {test,reply,push,calls}=player();
+  push(8000);
+  const url=await reply;
+  const revoked=[];
+  test.URL.revokeObjectURL=value=>revoked.push(value);
+  test.URL.createObjectURL=blob=>{
+    assert.equal(blob.size,8500);
+    return 'blob:complete';
+  };
+  let attempts=0;
+  const audio={
+    src:url, currentTime:0, played:{length:scenario==='partial'?1:0},
+    async play(){
+      if (++attempts===1) throw new DOMException('failed',
+        scenario==='abort'?'AbortError':'NotSupportedError');
+      assert.equal(this.src,'blob:complete');
+    },
+  };
+  const playing=test.playClip(audio,url);
+  await Promise.resolve();
+  if(scenario==='cancel') test.releaseClip(url);
+  if(scenario==='replaced') audio.src='blob:other';
+  push(scenario==='oversize'?1024*1024:500);
+  push(0);
+  if(scenario==='recover') await playing;
+  else await assert.rejects(playing,/failed/);
+  if(scenario!=='cancel') test.releaseClip(url);
+  assert.equal(attempts,scenario==='recover'?2:1);
+  assert.deepEqual(calls,['speak']);
+  assert.deepEqual(revoked,scenario==='recover'?['blob:complete',url]:[url]);
+}
+console.log('Single-request recovery, cancellation and replay guards passed.');

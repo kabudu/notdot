@@ -167,6 +167,7 @@ struct AppState {
     quota: Arc<quota::Monitor>,
     wake: wake::Wake,
     streaming: transcription::Streaming,
+    opening_ready: tokio::sync::Notify,
     credentials: Arc<credentials::Credentials>,
     backups: backup::Backups,
     interrupt: interrupt::Interrupt,
@@ -1293,7 +1294,11 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
                         continue;
                     }
                     let mut s = target.snapshot.lock().await;
+                    let had_opening = s.speech.opening_ready();
                     s.speech.event(&event);
+                    if !had_opening && s.speech.opening_ready() {
+                        target.opening_ready.notify_one();
+                    }
                     match event["method"].as_str().unwrap_or("") {
                         "turn/started" => {
                             s.active_turn =
@@ -2720,6 +2725,7 @@ fn main() {
                 quota: quota_monitor,
                 wake,
                 streaming: transcription::Streaming::default(),
+                opening_ready: tokio::sync::Notify::new(),
                 backups: backup::Backups::default(),
                 interrupt: interrupt::Interrupt::new(models.clone()),
             });
@@ -2993,6 +2999,7 @@ pub(crate) mod test_support {
             quota: Arc::new(quota::Monitor::new(dir.join("voice-usage.json"))),
             wake,
             streaming: transcription::Streaming::default(),
+            opening_ready: tokio::sync::Notify::new(),
             backups: backup::Backups::default(),
             interrupt: interrupt::Interrupt::new(dir.join("no-wake-models")),
         })

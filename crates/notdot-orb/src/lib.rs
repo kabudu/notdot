@@ -60,6 +60,7 @@ export function watchClip(audio) {
     audio.addEventListener('emptied', reset);
 }
 export function playbackStats() { return {...playback}; }
+export function listenOpening(f){return window.__TAURI__.event.listen('reply-opening',()=>f())}
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
@@ -123,6 +124,8 @@ extern "C" {
     #[wasm_bindgen(js_name=playbackStats)]
     fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
+    #[wasm_bindgen(js_name=listenOpening)]
+    fn listen_opening(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
     fn listen_capture(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=installOrbControls)]
@@ -2011,13 +2014,13 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
-        if let Some(old) = v.audio_url.replace(url) {
+        if let Some(old) = v.audio_url.replace(url.clone()) {
             speech_stream::release_clip(&old);
         }
         v.audio = Some(audio.clone());
     }
     view.borrow_mut().meter.playback(&audio).map_err(js_error)?;
-    JsFuture::from(audio.play().map_err(js_error)?)
+    JsFuture::from(speech_stream::play_clip(&audio, &url))
         .await
         .map_err(js_error)?;
     Ok(())
@@ -4074,6 +4077,11 @@ pub fn start() -> Result<(), JsValue> {
         tick.as_ref().unchecked_ref(),
         100,
     )?;
+    // The interval remains a fallback if an event races an in-flight poll.
+    let opening = listen_opening(tick.as_ref().unchecked_ref());
+    spawn_local(async move {
+        let _ = JsFuture::from(opening).await;
+    });
     tick.forget();
     onboarding::install(&view);
     animate(canvas, view)?;

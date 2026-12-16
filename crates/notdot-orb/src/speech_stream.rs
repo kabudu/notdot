@@ -17,7 +17,21 @@ export function firstSpeech(text, previous) {
     const chunks = new core.Channel();
     let queue = [], total = 0, source, buffer, finished = false, failed = false, disposed = false;
     const timer = setTimeout(() => fail('Speech took too long. Please try again.'), 30000);
-    const dispose = () => { disposed = true; queue = []; clearTimeout(timer); };
+    // Keep a bounded copy only until first play. WebKit can reject a new
+    // MediaSource immediately after interruption, even with a valid MP3.
+    let opening = [], complete;
+    const ready = new Promise(resolve => { complete = resolve; });
+    const forget = () => { opening = null; complete(false); };
+    const dispose = () => {
+      disposed = true;
+      queue = [];
+      clearTimeout(timer);
+      forget();
+      if (dispose.fallback) URL.revokeObjectURL(dispose.fallback);
+    };
+    dispose.forget = forget;
+    dispose.backup = async () => (await ready) && opening
+      ? new Blob(opening, {type:'audio/mpeg'}) : null;
     function pump() {
       if (disposed || source?.readyState !== 'open' || buffer?.updating) return;
       try {
@@ -33,6 +47,7 @@ export function firstSpeech(text, previous) {
       if (disposed || finished) return;
       clearTimeout(timer);
       failed = true;
+      forget();
       if (source) pump();
       else reject(error);
     }
@@ -42,11 +57,14 @@ export function firstSpeech(text, previous) {
       if (!chunk.length) {
         stats.completeMs = Math.round(performance.now()-start);
         finished = true;
+        complete(true);
         clearTimeout(timer);
         if (!source) resolve(new Blob(queue, {type:'audio/mpeg'}));
       } else {
         stats.firstByteMs ??= Math.round(performance.now()-start);
         total += chunk.length;
+        if (total > 1024 * 1024) forget();
+        opening?.push(chunk);
         queue.push(chunk);
         // Half a second at 128 kbps protects the start against network jitter.
         if (!source && total >= 8000) {
@@ -63,7 +81,7 @@ export function firstSpeech(text, previous) {
                 pump();
               } catch (_) { source.endOfStream('decode'); }
             }, {once:true});
-            source.addEventListener('sourceclose', dispose, {once:true});
+            // releaseClip owns disposal, including when playback switches to a blob.
             stats.progressive = true;
             resolve(url);
           } catch (_) { source = null; }
@@ -101,6 +119,24 @@ export function preparePlayer(audio, url) {
   ramps.set(audio, restore);
   audio.addEventListener('playing', fade, {once:true});
 }
+export async function playClip(audio, url) {
+  const stream = streams.get(url);
+  if (!stream) return audio.play();
+  const unstarted = () => streams.get(url) === stream && audio.src === url &&
+    audio.currentTime === 0 && !audio.played.length;
+  try {
+    await audio.play();
+  } catch (error) {
+    if (error.name !== 'NotSupportedError' || !unstarted()) throw error;
+    const clip = await stream.backup();
+    if (!clip || !unstarted()) throw error;
+    stream.fallback = URL.createObjectURL(clip);
+    audio.src = stream.fallback;
+    await audio.play();
+  } finally {
+    stream.forget();
+  }
+}
 export function releaseClip(url) {
   streams.get(url)?.();
   streams.delete(url);
@@ -114,6 +150,8 @@ extern "C" {
     pub fn first_speech(text: &str, previous: Option<String>) -> js_sys::Promise;
     #[wasm_bindgen(js_name=releaseClip)]
     pub fn release_clip(url: &str);
+    #[wasm_bindgen(js_name=playClip)]
+    pub fn play_clip(audio: &web_sys::HtmlAudioElement, url: &str) -> js_sys::Promise;
     #[wasm_bindgen(js_name=preparePlayer)]
     pub fn prepare_player(audio: &web_sys::HtmlAudioElement, url: &str);
 }

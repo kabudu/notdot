@@ -2,7 +2,9 @@
 
 ## Current candidate: unprefixed speech interruption
 
-The v0.8.0 candidate now uses Silero speech detection on the webview's echo-cancelled audio, not wake-word detection. It retains a half-second pre-roll, pauses on speech onset and keeps the same microphone stream until 600 ms of silence, or 1.2 seconds after less than 800 ms of speech such as a lone “Actually…” (maximum 12 seconds). The selected streaming recognition backend receives the completed bounded utterance in a single session; this path currently starts recognition after endpointing, rather than uploading ongoing overlap audio. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Four lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
+Silero detects speech locally in the echo-cancelled microphone stream. Once speech is confirmed, notdot pauses the reply and sends the half-second pre-roll and subsequent audio in 80 ms chunks over one recognition session. Incoming audio wakes the sender directly. Partial words never trigger actions. The final transcript still requires a valid session and speaker check.
+
+After at least a second of fluent speech, 400 ms of silence ends capture. A previous pause of 300 ms or more keeps the 600 ms threshold. Short lead-ins under 800 ms, such as “Actually…”, get 1.2 seconds. Capture is bounded at 12 seconds. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Four lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
 
 The findings below describe the earlier wake-only investigation and its limitations, not the current trigger design.
 

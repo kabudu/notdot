@@ -43,10 +43,10 @@ pub enum Transcript {
     Service(String),
     Codex(Result<String, VoiceError>),
 }
-struct Completion {
+pub(crate) struct Completion {
     codex: bool,
-    result: Result<String, VoiceError>,
-    stats: Option<StreamStats>,
+    pub(crate) result: Result<String, VoiceError>,
+    pub(crate) stats: Option<StreamStats>,
 }
 impl Completion {
     fn failed(error: VoiceError) -> Self {
@@ -242,10 +242,7 @@ impl InterruptFeed {
 pub(crate) fn interruption(
     state: Arc<AppState>,
     token: String,
-) -> (
-    InterruptFeed,
-    impl Future<Output = Result<String, VoiceError>>,
-) {
+) -> (InterruptFeed, impl Future<Output = Completion>) {
     let (send, input) = mpsc::channel(INTERRUPT_QUEUE);
     (
         InterruptFeed {
@@ -253,7 +250,7 @@ pub(crate) fn interruption(
             sent: 0,
             sequence: 0,
         },
-        async move { run(state, token, 16_000, input).await.result },
+        run(state, token, 16_000, input),
     )
 }
 
@@ -613,7 +610,16 @@ fn enrol_progress_payload(
 }
 pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<CaptureEvent>) {
     tauri::async_runtime::spawn(async move {
-        while let Some(event) = events.recv().await {
+        loop {
+            let event = tokio::select! {
+                event = events.recv() => match event { Some(event) => event, None => break },
+                _ = state.opening_ready.notified() => {
+                    // No text on the event bus. Refresh through the normal
+                    // owner, turn, permission and pending-confirmation checks.
+                    let _ = app.emit_to("main", "reply-opening", ());
+                    continue;
+                }
+            };
             match event {
                 CaptureEvent::Start {
                     id,

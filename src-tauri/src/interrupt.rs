@@ -21,6 +21,7 @@ const IDLE_LIMIT: Duration = Duration::from_secs(5);
 
 pub struct Interrupt {
     inner: Mutex<Inner>,
+    audio_ready: tokio::sync::Notify,
     /// The detector and the wake phrase it was built for.
     detector: Mutex<Option<(String, crate::wake::speech::SpeechGate)>>,
     models: PathBuf,
@@ -81,6 +82,7 @@ struct Utterance {
     candidate: bool,
     speaking: bool,
     quiet: usize,
+    paused: bool,
     /// Samples classified as speech so far.
     voiced: usize,
     complete: bool,
@@ -112,6 +114,7 @@ impl Utterance {
             self.audio.drain(..excess);
         } else {
             if speech {
+                self.paused |= self.quiet >= 4_800;
                 self.voiced += samples.len();
             }
             self.quiet = if speech {
@@ -121,6 +124,10 @@ impl Utterance {
             };
             let endpoint = if self.voiced < LEAD_IN_SPEECH {
                 LEAD_IN_ENDPOINT
+            } else if self.voiced >= 16_000 && !self.paused {
+                // Silero already includes a silence tail. A fluent steering
+                // request can finish after four more 100 ms packets.
+                6_400
             } else {
                 ENDPOINT
             };
@@ -135,6 +142,7 @@ impl Interrupt {
     pub fn new(models: PathBuf) -> Self {
         Self {
             inner: Mutex::default(),
+            audio_ready: tokio::sync::Notify::new(),
             detector: Mutex::default(),
             models,
         }
@@ -160,6 +168,7 @@ impl Interrupt {
             i.session = None;
             i.triggered = None;
             i.capture = None;
+            self.audio_ready.notify_one();
             #[cfg(target_os = "linux")]
             {
                 i.permission_until = None;
@@ -521,6 +530,11 @@ pub async fn interrupt_audio(
     if onset {
         i.triggered = Some((session, owner, Instant::now()));
     }
+    if i.capture.is_some() {
+        // The collector drains every unsent sample, so one pending signal
+        // covers any number of packets received while the socket connects.
+        state.interrupt.audio_ready.notify_one();
+    }
     let complete = i.session.as_ref().is_some_and(|s| s.utterance.complete);
     Ok(if complete {
         serde_json::json!("complete")
@@ -532,6 +546,7 @@ pub async fn interrupt_audio(
 /// handoff, lost first word, temporary WAV or second transcription request.
 #[tauri::command]
 pub async fn interrupt_collect(
+    _app: tauri::AppHandle,
     state: State<'_, std::sync::Arc<AppState>>,
     session: String,
     token: String,
@@ -552,7 +567,7 @@ pub async fn interrupt_collect(
     let (mut feed, recognition) =
         crate::transcription::interruption(state.inner().clone(), token.clone());
     tokio::pin!(recognition);
-    let mut early_failure = None;
+    let mut early_completion = None;
     let started = Instant::now();
     let audio = loop {
         if refusal(&state).await.is_some()
@@ -592,12 +607,23 @@ pub async fn interrupt_collect(
         // cancels the stream, including when the reply owner changes.
         tokio::select! {
             result = &mut recognition => {
-                early_failure = Some(result.err().ok_or("Unexpected early transcript")?);
+                if result.result.is_ok() { return Err("Unexpected early transcript".into()); }
+                early_completion = Some(result);
                 break zeroize::Zeroizing::new(Vec::new());
             }
-            _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            _ = state.interrupt.audio_ready.notified() => {}
+            // Recheck consent and device timeout even if the mic goes quiet.
+            _ = tokio::time::sleep(Duration::from_millis(100)) => {}
         }
     };
+    #[cfg(debug_assertions)]
+    let capture_end = (
+        Instant::now(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64,
+    );
     let continuity = if state.speakers.needs_identification() {
         Some((
             16_000,
@@ -611,14 +637,28 @@ pub async fn interrupt_collect(
     } else {
         None
     };
-    let heard = if let Some(error) = early_failure {
-        Err(error)
+    let completion = if let Some(result) = early_completion {
+        result
     } else {
         tokio::time::timeout(Duration::from_secs(15), recognition)
             .await
             .map_err(|_| "Interruption recognition timed out")?
     };
-    let heard = match heard {
+    #[cfg(debug_assertions)]
+    if crate::is_qa(&_app)
+        && let Ok(dir) = crate::app_data_directory(&_app)
+    {
+        // No transcript, microphone samples, identity or credentials.
+        let timing = serde_json::json!({
+            "capture_end_ms": capture_end.1,
+            "collection_ms": capture_end.0.duration_since(started).as_millis(),
+            "finalisation_ms": capture_end.0.elapsed().as_millis(),
+            "stream": completion.stats,
+            "success": completion.result.is_ok(),
+        });
+        let _ = std::fs::write(dir.join("interrupt-stream-status.json"), timing.to_string());
+    }
+    let heard = match completion.result {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))
         }
@@ -835,6 +875,19 @@ mod tests {
             "all buffers are capped at twelve seconds"
         );
         assert!(long.complete);
+    }
+    #[test]
+    fn fluent_steering_finishes_in_four_quiet_packets() {
+        let mut u = Utterance::default();
+        for _ in 0..13 {
+            u.push(&[0.2; 1600], true);
+        }
+        for _ in 0..3 {
+            u.push(&[0.; 1600], false);
+            assert!(!u.complete);
+        }
+        u.push(&[0.; 1600], false);
+        assert!(u.complete);
     }
     #[test]
     fn shipped_speech_model_detects_speech_without_a_wake_phrase() {
