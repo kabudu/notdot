@@ -192,7 +192,22 @@ pub fn wanted(view: &Shared) -> bool {
         && v.confirmation_listening.is_none()
         && v.update_listening.is_none()
         && !crate::dialog("panel").open()
-        && speaking(&v)
+        && (speaking(&v) || preparing(&v))
+}
+// Start the device switch during inference. Stay below the native five-second
+// idle lease even for a slow turn. The worklet discards every pre-roll block.
+fn preparing(v: &crate::View) -> bool {
+    v.speech_worker
+        && v.speech_started.is_none()
+        && !v.reply_turn.is_empty()
+        && v.snapshot.speech.turn == v.reply_turn
+        && !v.snapshot.speech.failed
+        && v.snapshot.session_pending.is_none()
+        && v.snapshot.settings_pending.is_none()
+        && v.reply_timing.submitted.is_some_and(|start| {
+            let age = crate::conversation_now() - start;
+            (900.0..4300.0).contains(&age)
+        })
 }
 /// Only a companion reply owns an interruptible turn. Opening a microphone
 /// over a confirmation, receipt or preview can reconfigure the output device
@@ -239,18 +254,28 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
     let name = view.borrow().snapshot.settings.name.clone();
     interrupt_guard(says_name(&view.borrow().playing_text, &name));
     let want = wanted(view);
-    let priming_started = prime.then(crate::conversation_now);
+    let prime = prime || preparing(&view.borrow());
     let running = interrupt_active() || view.borrow().interrupt_starting;
     if want && !running {
+        let generation = view.borrow().generation;
+        view.borrow_mut().interrupt_start_cancelled = false;
         view.borrow_mut().interrupt_starting = true;
         let target = view.clone();
         spawn_local(async move {
-            let generation = target.borrow().generation;
+            // A quick mute/unmute can cancel a pending getUserMedia request
+            // without changing turns. Its late result says nothing about support.
+            let stale = || {
+                target.borrow().generation != generation
+                    || target.borrow().interrupt_start_cancelled
+            };
             let started = async {
+                if stale() || !wanted(&target) {
+                    return Ok(());
+                }
                 let turn = target.borrow().snapshot.speech.turn.clone();
                 let session = call("interrupt_begin", json!({"turn":turn})).await?;
                 let session = session.as_string().ok_or("No session")?;
-                if !wanted(&target) {
+                if stale() || !wanted(&target) {
                     stop_listening().await;
                     return Ok(());
                 }
@@ -260,8 +285,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
                         hold(&view);
                     }
                 });
-                let prime = priming_started.is_some_and(|t| crate::conversation_now() - t < 800.)
-                    && target.borrow().reply_timing.playing.is_none();
+                let prime = prime && !target.borrow().interrupt_armed;
                 let ok = JsFuture::from(interrupt_start(
                     &session,
                     on_detect.as_ref().unchecked_ref(),
@@ -273,7 +297,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
                 if ok.as_bool() != Some(true) {
                     return Err("Echo cancellation was not available".to_string());
                 }
-                if !wanted(&target) {
+                if stale() || !wanted(&target) {
                     stop_listening().await;
                     return Ok(());
                 }
@@ -284,7 +308,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
             .await;
             target.borrow_mut().interrupt_starting = false;
             if let Err(error) = started
-                && target.borrow().generation == generation
+                && !stale()
                 && wanted(&target)
             {
                 {
@@ -307,6 +331,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
     }
 }
 pub fn stop(view: &Shared) {
+    view.borrow_mut().interrupt_start_cancelled = true;
     view.borrow_mut().interrupt_session = None;
     spawn_local(stop_listening());
 }
@@ -332,6 +357,20 @@ pub fn tick(view: &Shared, snapshot: &crate::Snapshot) {
     if stalled {
         resume(view, Some("I didn't hear a request, so I'll carry on."));
     }
+    if preparing(&view.borrow())
+        && view.borrow().interrupt_supported.is_none()
+        && !view.borrow().interrupt_checking
+        && snapshot.settings.interrupt_enabled
+    {
+        let target = view.clone();
+        let generation = target.borrow().generation;
+        spawn_local(async move {
+            let probe = prepare_reply(&target).await;
+            if target.borrow().generation == generation && wanted(&target) {
+                sync_checked(&target, probe, true);
+            }
+        });
+    }
     sync(view);
 }
 /// The orb's accessible name while interruption listening or a hold is on.
@@ -344,7 +383,7 @@ pub fn label(view: &Shared, snapshot: &crate::Snapshot) {
             "aria-label",
             "Listening. Paused my reply. Say your request, or Stop. Escape cancels.",
         );
-    } else if v.interrupt_session.is_some() {
+    } else if v.interrupt_session.is_some() && v.interrupt_armed {
         let _ = orb.set_attribute(
             "aria-label",
             "Speaking. You can interrupt with Stop or a new request. Escape stops.",

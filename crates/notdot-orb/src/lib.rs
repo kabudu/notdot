@@ -14,6 +14,7 @@ mod speakers;
 mod speech_onset;
 mod speech_pipeline;
 mod speech_queue;
+mod speech_stream;
 mod update_panel;
 mod visual_state;
 use serde::{Deserialize, Serialize};
@@ -365,6 +366,8 @@ struct View {
     interrupt_session: Option<String>,
     interrupt_callback: Option<Closure<dyn FnMut()>>,
     interrupt_starting: bool,
+    interrupt_start_cancelled: bool,
+    interrupt_armed: bool,
     /// This webview's echo cancellation, checked once per session.
     interrupt_supported: Option<bool>,
     interrupt_checking: bool,
@@ -1631,6 +1634,7 @@ fn stop_audio(view: &Shared) {
     v.interrupt_token = None;
     v.playing_text.clear();
     if v.interrupt_session.take().is_some() || v.interrupt_starting || held {
+        v.interrupt_start_cancelled = true;
         spawn_local(async {
             interruption::stop_listening().await;
         });
@@ -1660,9 +1664,10 @@ fn stop_audio(view: &Shared) {
     v.reply_turn.clear();
     v.speech_queue = speech_queue::SpeechQueue::default();
     for (url, _) in v.speech_pipeline.drain() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     v.speech_error = None;
+    v.interrupt_armed = false;
     v.speech_started = None;
     v.speech_worker = false;
     v.speech_end = None;
@@ -1687,7 +1692,7 @@ fn stop_audio(view: &Shared) {
         audio.load();
     }
     if let Some(url) = v.audio_url.take() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     // Let a waiting speech loop see the cancellation now, not at its next tick.
     let wake = v.speech_wake.take();
@@ -1778,11 +1783,12 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
     let stream = {
         let mut v = view.borrow_mut();
         for (url, _) in v.speech_pipeline.drain() {
-            let _ = web_sys::Url::revoke_object_url(&url);
+            speech_stream::release_clip(&url);
         }
         v.speech_pipeline = speech_pipeline::Pipeline::default();
         v.speech_stream += 1;
         v.speech_error = None;
+        v.interrupt_armed = false;
         v.speech_started = None;
         v.speech_stream
     };
@@ -1843,7 +1849,7 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             if first_sentence {
                 probe = interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                     return Ok(());
                 }
             }
@@ -1860,17 +1866,20 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             for _ in 0..80 {
                 if !first_sentence
                     || view.borrow().generation != generation
-                    || (!view.borrow().interrupt_starting && !interruption::priming())
+                    || (!view.borrow().interrupt_checking
+                        && !view.borrow().interrupt_starting
+                        && !interruption::priming())
                 {
                     break;
                 }
                 speech_delay(10).await?;
             }
             if view.borrow().generation != generation {
-                let _ = web_sys::Url::revoke_object_url(&url);
+                speech_stream::release_clip(&url);
                 return Ok(());
             }
             if first_sentence {
+                view.borrow_mut().interrupt_armed = true;
                 interruption::arm();
             }
             start_clip(&view, url).await?;
@@ -1911,28 +1920,41 @@ fn synthesize_sentence(
                 }
                 v.reply_timing.synthesis = Some(conversation_now());
             }
-            let value = call("speak", json!({"text":text,"previous":previous})).await?;
+            let value = if seq == 0 {
+                JsFuture::from(speech_stream::first_speech(&text, previous))
+                    .await
+                    .map_err(js_error)?
+            } else {
+                call("speak", json!({"text":text,"previous":previous})).await?
+            };
             if seq == 0 {
                 let mut v = view.borrow_mut();
                 if v.generation == generation && v.speech_stream == stream {
                     v.reply_timing.received = Some(conversation_now());
                 }
             }
-            prepare_clip(value, seq == 0).await
+            if let Some(url) = value.as_string().filter(|u| u.starts_with("blob:")) {
+                Ok(url)
+            } else if let Some(blob) = value.dyn_ref::<web_sys::Blob>() {
+                let softened = speech_onset::first_clip(blob.clone()).await;
+                web_sys::Url::create_object_url_with_blob(&softened).map_err(js_error)
+            } else {
+                prepare_clip(value, seq == 0).await
+            }
         }
         .await;
         {
             let mut v = view.borrow_mut();
             if v.generation != generation || v.speech_stream != stream {
                 if let Ok(url) = result {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                 }
                 return;
             }
             match result {
                 Ok(url) => {
                     if let Err((url, _)) = v.speech_pipeline.complete(seq, (url, text)) {
-                        let _ = web_sys::Url::revoke_object_url(&url);
+                        speech_stream::release_clip(&url);
                     }
                 }
                 Err(error) => v.speech_error = Some(error),
@@ -1982,11 +2004,12 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
     }
     view.borrow_mut().meter.clear_playback();
     watch_clip(&audio);
+    speech_stream::prepare_player(&audio, &url);
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
         if let Some(old) = v.audio_url.replace(url) {
-            let _ = web_sys::Url::revoke_object_url(&old);
+            speech_stream::release_clip(&old);
         }
         v.audio = Some(audio.clone());
     }
@@ -2003,7 +2026,7 @@ async fn play_encoded(view: Shared, value: JsValue, generation: u64) -> Result<(
     }
     let url = prepare_clip(value, true).await?;
     if view.borrow().generation != generation {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
         return Ok(());
     }
     start_clip(&view, url).await
@@ -3982,7 +4005,7 @@ pub fn start() -> Result<(), JsValue> {
                                 if !v.speech_pipeline.idle() {
                                     v.speech_stream += 1;
                                     for (url, _) in v.speech_pipeline.drain() {
-                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                        speech_stream::release_clip(&url);
                                     }
                                 }
                                 None
@@ -4375,7 +4398,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"reply_timing":v.reply_timing.report(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"reply_timing":v.reply_timing.report(),"first_clip":serde_wasm_bindgen::from_value::<Value>(speech_stream::first_clip_stats()).ok(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });

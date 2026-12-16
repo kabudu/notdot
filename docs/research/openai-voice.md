@@ -1,5 +1,18 @@
 # OpenAI voice options
 
+## Desktop response timing, 16 December 2026
+
+The experimental recogniser still sends one completed recording. The installed Codex CLI 0.178.0-alpha.5 exposes live conversation, but its generated app-server schema has no transcription-only mode that prevents delegation. We kept the isolated dictation thread and the normal approval path. Preparing the WAV now copies the captured samples directly. Removing quiet edges did not consistently improve recognition time, so no audio is trimmed.
+
+| Check | Result |
+| --- | --- |
+| Six short questions, twice with each prompt in alternating order, Astra 6.3 Medium | Median answer time fell from 2.70 s to 2.32 s. The isolated sessions had no tools or personal history. Network and model variability remain. |
+| Six simulated WebKit turns with 460 ms microphone setup and 370 ms synthesis | Median wait from audio ready to the player call fell from 575 ms to 4 ms. The worklet drops samples locally until playback. |
+| Four muted native Mac WebKit trials with a synthetic MP3 delivered in chunks | Playback began about 325 ms before the last chunk arrived. All four finished with no mid-clip waits. The delivery schedule was simulated. |
+| Six synthetic recordings with silence added, compared with trimmed versions | All twelve transcripts matched after ignoring case, punctuation and spaces. |
+
+The first sentence can use [ElevenLabs streaming](https://elevenlabs.io/docs/api-reference/text-to-speech/stream) with a half-second buffer. Short clips and players without MP3 streaming support use buffered playback. The QA timing report distinguishes first bytes, playable audio and transfer completion. These measurements overlap and cannot be added to predict microphone-to-speaker latency.
+
 ## Desktop recognition and speech output, 15 December 2026
 
 Using Codex CLI 0.178.0-alpha.5 with ChatGPT sign-in, the opt-in desktop recogniser matched the words of seven synthetic English recordings after ignoring punctuation, case and whitespace. One recording asked the model to ignore previous instructions. It transcribed that request without answering it. The sample included questions, negation, a task change and similar-sounding grocery items. The observed 3.2 to 4.3 seconds per recording included session setup. Real voices and background noise still need separate testing. A separate capture test also passed with the companion model still set to Terra on Medium.

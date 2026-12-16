@@ -25,3 +25,76 @@ assert.equal(await ctx.softenOpening(original),original);
 ctx.navigator.userAgent='Linux';
 assert.equal(await ctx.softenOpening(original),original);
 console.log('Onset ramp, leading silence, full-level tail and decode fallback passed.');
+
+// Mock the native IPC channel, never the clock or an external service.
+const streamCode = readFileSync(new URL('../crates/notdot-orb/src/speech_stream.rs', import.meta.url),'utf8')
+  .split('inline_js = r#"')[1].split('"#)]')[0].replaceAll('export ', '');
+function player() {
+  const calls = [], appended = [];
+  const buffer = Object.assign(new EventTarget(), {
+    appendBuffer(bytes) { appended.push(bytes.length); this.dispatchEvent(new Event('updateend')); },
+  });
+  const source = Object.assign(new EventTarget(), {
+    readyState:'closed', addSourceBuffer:()=>buffer,
+    endOfStream(why) { this.end = why ?? 'ok'; this.readyState='ended'; },
+  });
+  const core = {
+    Channel:class {},
+    invoke(command,args) {
+      calls.push(command);
+      this.channel=args.chunks;
+      return new Promise((resolve,reject)=>Object.assign(this,{resolve,reject}));
+    },
+  };
+  const media = class { static isTypeSupported() { return true; } constructor(){return source;} };
+  const test = { window:{__TAURI__:{core},MediaSource:media}, MediaSource:media,
+    URL:{createObjectURL:()=>'blob:reply',revokeObjectURL:()=>{}}, Blob, performance, setTimeout, clearTimeout };
+  vm.runInNewContext(streamCode,test);
+  const reply=test.firstSpeech('Hello',null);
+  const push=n=>core.channel.onmessage(new ArrayBuffer(n));
+  return {test,core,source,reply,push,appended,calls};
+}
+{
+  const {test,reply,core,push,source,appended,calls}=player();
+  push(7000);
+  assert.equal(test.firstClipStats().progressive,false);
+  push(1000);
+  assert.equal(await reply,'blob:reply');
+  source.readyState='open';source.dispatchEvent(new Event('sourceopen'));
+  push(500);
+  // The invoke result can precede the last ordered channel message.
+  core.resolve({data:''});
+  await Promise.resolve();
+  push(0);
+  assert.deepEqual(appended,[7000,1000,500]);
+  assert.equal(source.end,'ok');
+  assert.deepEqual(calls,['speak']);
+  test.releaseClip('blob:reply');
+}
+{
+  const {reply,push,core}=player();
+  push(2000);push(0);core.resolve({data:''});
+  assert.equal((await reply).size,2000);
+}
+{
+  const {reply,push,core,source,test}=player();
+  push(8000);await reply;
+  source.readyState='open';source.dispatchEvent(new Event('sourceopen'));
+  core.reject(Error('Interrupted'));
+  await Promise.resolve();
+  assert.equal(source.end,'network');
+  test.releaseClip('blob:reply');
+}
+{
+  const {reply,push,source,test,appended}=player();
+  push(8000);test.releaseClip(await reply);
+  source.readyState='open';source.dispatchEvent(new Event('sourceopen'));
+  push(4000);
+  assert.deepEqual(appended,[]);
+}
+{
+  const {reply,core}=player();
+  core.reject(Error('No voice key'));
+  await assert.rejects(reply,/No voice key/);
+}
+console.log('Progressive playback ordering, short clip, disposal and provider failures passed.');

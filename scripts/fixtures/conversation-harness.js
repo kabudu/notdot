@@ -266,7 +266,7 @@
         ok('interruption saves independently of wake listening',settings.interrupt_enabled&&!settings.wake_enabled);
         Object.assign(settings,{followup_enabled:false,interrupt_enabled:true});audioDuration=6000;
         await reply();
-        ok('listening starts only during a reply, with an echo-cancelled track',log.find(e=>e.event==='mic-open').ec===true&&log.filter(e=>e.event==='interrupt-support').pop().ok===true);
+        ok('interruption uses a verified echo-cancelled track',log.find(e=>e.event==='mic-open').ec===true&&log.filter(e=>e.event==='interrupt-support').pop().ok===true);
         await until(()=>count('interrupt-audio')>3);ok('echo-cancelled audio goes only to the local detector',count('message')===1);
         await until(()=>(orb.getAttribute('aria-label')||'').includes('interrupt with Stop'),3000).catch(e=>{throw Error('orb label was: '+orb.getAttribute('aria-label'))});ok('the orb explains how to interrupt',true);
         let captures=count('interrupt-capture'),plays=count('play'),messages=count('message');
@@ -313,6 +313,18 @@
         await until(()=>count('interrupt-begin')>begins);const endsBefore=count('interrupt-end');settings.microphone_muted=true;await until(()=>count('interrupt-end')>endsBefore);settings.microphone_muted=false;
         await until(()=>count('interrupt-begin')>begins+1,9000);await sleep(1600);window.gumDelay=0;
         ok('a late microphone from an older start is released and the newer one kept',micTracks===1&&count('mic-stop')>=1);
+        await clean();
+        Object.assign(settings,{interrupt_enabled:true,followup_enabled:false});
+        window.replyScript=()=>[[2500,'Five plus seven is twelve.',true]];
+        const mark=log.length;
+        await initial();
+        await until(()=>log.slice(mark).some(e=>e.event==='interrupt-audio'),7000);
+        const order=log.slice(mark).map(e=>e.event);
+        ok('the device warms during generation, but the detector gets no samples before playback',
+          order.includes('mic-open')&&order.indexOf('mic-open')<order.indexOf('synthesize')&&
+          order.indexOf('play')>order.indexOf('synthesize')&&order.indexOf('interrupt-audio')>order.indexOf('play'));
+        window.replyScript=null;
+        pressEscape();
         output.textContent=JSON.stringify({status:'passed',passed,adapters:'production WASM; fake echo-cancelled track; detections injected after capture (synthetic, not acoustic); no microphone or providers'},null,2);return;
       }
       if(location.hash==='#speech-stream'){

@@ -13,6 +13,7 @@ pub struct CodexVoice {
     scratch: tempfile::TempDir,
     rate: u32,
     pcm: Zeroizing<Vec<u8>>,
+    has_signal: bool,
 }
 fn invalid() -> VoiceError {
     VoiceError::new(
@@ -41,6 +42,7 @@ impl CodexVoice {
             scratch,
             rate,
             pcm: Zeroizing::default(),
+            has_signal: false,
         })
     }
 }
@@ -55,12 +57,13 @@ impl StreamingTranscriber for CodexVoice {
         {
             return Err(invalid());
         }
+        self.has_signal = self.has_signal || pcm.iter().any(|b| *b != 0);
         self.pcm.extend_from_slice(pcm);
         Ok(())
     }
     async fn commit(&mut self) -> Result<String, VoiceError> {
         let pcm = std::mem::take(&mut self.pcm);
-        if pcm.is_empty() || pcm.iter().all(|b| *b == 0) {
+        if !std::mem::take(&mut self.has_signal) {
             return Err(VoiceError::new(
                 VoiceErrorKind::NoSpeech,
                 "No speech detected.",
@@ -70,19 +73,7 @@ impl StreamingTranscriber for CodexVoice {
             .suffix(".wav")
             .tempfile_in(&self.scratch)
             .map_err(|_| invalid())?;
-        let spec = hound::WavSpec {
-            channels: 1,
-            sample_rate: self.rate,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        };
-        let mut wav = hound::WavWriter::new(std::io::BufWriter::new(clip.as_file_mut()), spec)
-            .map_err(|_| invalid())?;
-        for pair in pcm.chunks_exact(2) {
-            wav.write_sample(i16::from_le_bytes([pair[0], pair[1]]))
-                .map_err(|_| invalid())?;
-        }
-        wav.finalize().map_err(|_| invalid())?;
+        write_clip(clip.as_file_mut(), self.rate, &pcm).map_err(|_| invalid())?;
         drop(pcm);
         // Once submitted, never send the same words to another provider.
         tokio::time::timeout(Duration::from_secs(9),self.session.transcribe(clip.path())).await
@@ -95,9 +86,51 @@ impl StreamingTranscriber for CodexVoice {
     }
 }
 
+// The capture stream already contains mono signed 16-bit little-endian PCM.
+// Keep it in zeroising memory until commit, then write it in one pass without
+// converting every sample back to i16 and serialising it again.
+fn write_clip(mut out: impl std::io::Write, rate: u32, pcm: &[u8]) -> std::io::Result<()> {
+    let mut header = *b"RIFF....WAVEfmt \x10\0\0\0\x01\0\x01\0........\x02\0\x10\0data....";
+    let size = u32::try_from(pcm.len()).map_err(|_| std::io::ErrorKind::InvalidInput)?;
+    header[4..8].copy_from_slice(
+        &size
+            .checked_add(36)
+            .ok_or(std::io::ErrorKind::InvalidInput)?
+            .to_le_bytes(),
+    );
+    header[24..28].copy_from_slice(&rate.to_le_bytes());
+    header[28..32].copy_from_slice(
+        &rate
+            .checked_mul(2)
+            .ok_or(std::io::ErrorKind::InvalidInput)?
+            .to_le_bytes(),
+    );
+    header[40..44].copy_from_slice(&size.to_le_bytes());
+    out.write_all(&header)?;
+    out.write_all(pcm)
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn completed_clip_keeps_every_sample_and_the_capture_clock() {
+        let samples = [i16::MIN, -1, 0, 1, i16::MAX];
+        let pcm = samples
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        for rate in [8000, 16000, 44100, 48000, 192000] {
+            let mut bytes = Vec::new();
+            write_clip(&mut bytes, rate, &pcm).unwrap();
+            let mut r = hound::WavReader::new(std::io::Cursor::new(bytes)).unwrap();
+            assert_eq!(r.spec().sample_rate, rate);
+            assert_eq!(r.spec().channels, 1);
+            assert_eq!(
+                r.samples::<i16>().collect::<Result<Vec<_>, _>>().unwrap(),
+                samples
+            );
+        }
+    }
     #[tokio::test]
     #[ignore = "requires signed-in Codex and a synthetic WAV supplied by the tester"]
     async fn codex_voice_live() {
