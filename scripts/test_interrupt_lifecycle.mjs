@@ -64,4 +64,41 @@ function fixture() {
   f.requests[0].resolve(stream); await support;
   assert.equal(stream.track.stopped, true, 'capability errors must release microphone tracks');
 }
-console.log('Interruption lifecycle: 4 regression scenarios passed');
+{
+  const f = fixture();
+  const probe = f.box.interruptSupport(true); await flush();
+  const stream = f.stream(); f.requests[0].resolve(stream);
+  const checked = await probe;
+  assert.equal(checked, stream);
+  assert.equal(stream.track.stopped, false);
+  let detected = 0;
+  f.box.invokeResult = true;
+  await f.box.interruptStart('first', () => { detected++; }, checked, true);
+  assert.equal(f.requests.length, 1, 'no second device open between probe and reply');
+  assert.equal(f.box.interruptPriming(), true);
+  f.nodes[0].port.onmessage({ data: new Float32Array(1600) });
+  assert.equal(f.box.interruptPriming(), false);
+  await flush();
+  assert.equal(detected, 0, 'warm-up audio cannot interrupt before playback');
+  f.nodes[0].port.onmessage({data:new Float32Array(1600)}); await flush();
+  assert.equal(detected, 1, 'next block can interrupt');
+  const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
+  assert.equal(stream.track.stopped, true);
+}
+{
+  const f = fixture();
+  const probe = f.box.interruptSupport(true); await flush();
+  const stream = f.stream(); f.requests[0].resolve(stream);
+  f.box.releaseProbe(await probe);
+  assert.equal(stream.track.stopped, true, 'cancelled turn releases its unused track');
+}
+{
+  const f = fixture();
+  const probe = f.box.interruptSupport(true); await flush();
+  const stream = f.stream();
+  stream.track.getSettings = () => ({ echoCancellation: false });
+  f.requests[0].resolve(stream);
+  assert.match(await probe, /unsupported/);
+  assert.equal(stream.track.stopped, true, 'never retain a track without echo cancellation');
+}
+console.log('Interruption lifecycle: 7 regression scenarios passed');

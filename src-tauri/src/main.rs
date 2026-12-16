@@ -258,7 +258,12 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         )
     })
     .collect::<serde_json::Map<_, _>>();
-    let current = json!({"playback":playback,"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
+    let timing = &report["reply_timing"];
+    let current = json!({"reply_timing":{
+        "answer_ms": timing["answer_ms"].as_u64(),
+        "synthesis_ms": timing["synthesis_ms"].as_u64(),
+        "playback_startup_ms": timing["playback_startup_ms"].as_u64()
+    },"playback":playback,"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
     if mode == "speaking" {
         log.peak_speaking_rms = log.peak_speaking_rms.max(rms);
     }

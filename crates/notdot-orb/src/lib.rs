@@ -261,8 +261,32 @@ struct EncodedAudio {
     data: String,
     mime: String,
 }
+/// Monotonic boundaries for the first spoken sentence only. Later requests
+/// can complete out of order while the first sentence is playing.
+#[derive(Default)]
+struct ReplyTiming {
+    submitted: Option<f64>,
+    synthesis: Option<f64>,
+    received: Option<f64>,
+    playing: Option<f64>,
+}
+
+impl ReplyTiming {
+    fn report(&self) -> Value {
+        let elapsed = |start: Option<f64>, end: Option<f64>| {
+            start.zip(end).map(|(a, b)| (b - a).round() as u64)
+        };
+        json!({
+            "answer_ms": elapsed(self.submitted, self.synthesis),
+            "synthesis_ms": elapsed(self.synthesis, self.received),
+            "playback_startup_ms": elapsed(self.received, self.playing)
+        })
+    }
+}
+
 #[derive(Default)]
 struct View {
+    reply_timing: ReplyTiming,
     snapshot: Snapshot,
     conversation: conversation::Conversation,
     recording: Option<web_sys::MediaRecorder>,
@@ -1814,8 +1838,9 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
         }
         if let Some((url, sentence)) = next {
             let first_sentence = view.borrow().speech_started.is_none();
+            let mut probe = interruption::Probe::default();
             if first_sentence {
-                interruption::prepare_reply(&view).await;
+                probe = interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
                     let _ = web_sys::Url::revoke_object_url(&url);
                     return Ok(());
@@ -1828,9 +1853,14 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             }
             // Give echo cancellation a bounded head start before the first
             // sample. Never wait on a device or permission prompt indefinitely.
-            interruption::sync(&view);
-            for _ in 0..25 {
-                if !first_sentence || !view.borrow().interrupt_starting {
+            interruption::sync_checked(&view, probe, first_sentence);
+            // A connected worklet can precede the device route change. Wait for
+            // its first 100 ms block, with a hard limit for silent devices.
+            for _ in 0..80 {
+                if !first_sentence
+                    || view.borrow().generation != generation
+                    || (!view.borrow().interrupt_starting && !interruption::priming())
+                {
                     break;
                 }
                 speech_delay(10).await?;
@@ -1840,6 +1870,12 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
                 return Ok(());
             }
             start_clip(&view, url).await?;
+            if first_sentence {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.playing = Some(conversation_now());
+                }
+            }
             // Native synthesis already paused wake listening; this keeps the
             // lease down without putting an IPC round trip between sentences.
             spawn_local(async {
@@ -1864,7 +1900,20 @@ fn synthesize_sentence(
 ) {
     spawn_local(async move {
         let result = async {
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation != generation || v.speech_stream != stream {
+                    return Err("Reply cancelled".to_owned());
+                }
+                v.reply_timing.synthesis = Some(conversation_now());
+            }
             let value = call("speak", json!({"text":text,"previous":previous})).await?;
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.received = Some(conversation_now());
+                }
+            }
             prepare_clip(value)
         }
         .await;
@@ -2052,6 +2101,10 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
     view.borrow_mut().conversation.close();
     let request = format!("voice-{:.0}-{generation}", js_sys::Date::now());
     view.borrow_mut().request_id = Some(request.clone());
+    view.borrow_mut().reply_timing = ReplyTiming {
+        submitted: Some(conversation_now()),
+        ..Default::default()
+    };
     let turn = call(
         "send_message",
         json!({"text":text,"requestId":request,"captureToken":capture_token}),
@@ -4291,7 +4344,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"reply_timing":v.reply_timing.report(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });
@@ -4519,4 +4572,21 @@ async fn review_memories() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn reply_timing_only_counts_completed_stages() {
+    let mut timing = ReplyTiming {
+        submitted: Some(100.0),
+        synthesis: Some(1100.0),
+        ..Default::default()
+    };
+    assert_eq!(timing.report()["answer_ms"], 1000);
+    assert!(timing.report()["synthesis_ms"].is_null());
+    timing.received = Some(1420.0);
+    timing.playing = Some(1560.0);
+    assert_eq!(
+        timing.report(),
+        json!({"answer_ms":1000, "synthesis_ms":320, "playback_startup_ms":140})
+    );
 }

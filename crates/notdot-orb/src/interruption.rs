@@ -12,23 +12,32 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 #[wasm_bindgen(inline_js = r#"
 let active = null, guarded = false;
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
-export async function interruptSupport() {
+const constraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+export function releaseProbe(stream) {
+  if (stream) for (const track of stream.getTracks()) track.stop();
+}
+export async function interruptSupport(retain) {
   try {
     const supported = navigator.mediaDevices?.getSupportedConstraints?.() || {};
     if (!supported.echoCancellation) return 'unsupported: no echoCancellation constraint';
     if (typeof AudioWorkletNode === 'undefined') return 'unsupported: no AudioWorklet';
     let expired = false;
     await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
-    const request = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true } });
+    const request = navigator.mediaDevices.getUserMedia(constraints);
     request.then(stream => { if (expired) for (const track of stream.getTracks()) track.stop(); }, () => {});
     let stream;
     try { stream = await bounded('microphone check', request, 5000); }
     catch (error) { expired = true; throw error; }
     try {
       const settings = stream.getAudioTracks()[0]?.getSettings?.() || {};
+      if (retain && settings.echoCancellation === true) {
+        const checked = stream;
+        stream = null;
+        return checked;
+      }
       return settings.echoCancellation === true ? 'ok' : 'unsupported: track reports echoCancellation=' + settings.echoCancellation;
     } finally {
-      for (const track of stream.getTracks()) track.stop();
+      releaseProbe(stream);
     }
   } catch (error) {
     return 'unsupported: ' + (error && error.name || error);
@@ -47,19 +56,20 @@ async function teardown(state) {
   if (state.stream) for (const t of state.stream.getTracks()) t.stop();
   if (state.context && state.context.state !== 'closed') await bounded('audio close', state.context.close(), 2000).catch(() => {});
 }
-export async function interruptStart(session, onDetect) {
+export async function interruptStart(session, onDetect, checked, prime) {
   const previous = active;
-  const state = { session, stream: null, context: null, node: null, busy: 0, stopped: false };
+  const state = { session, stream: checked, context: null, node: null, busy: 0, stopped: false };
   active = state;
   if (previous) await teardown(previous);
   if (state.stopped || active !== state) return false;
   try {
-    await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
-    if (state.stopped) return false;
-    const request = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    // A stream that arrives after this attempt ended is released at once.
-    request.then(stream => { if (state.stopped) for (const t of stream.getTracks()) t.stop(); }, () => {});
-    state.stream = await bounded('microphone', request, 5000);
+    if (!state.stream) {
+      await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
+      if (state.stopped) return false;
+      const request = navigator.mediaDevices.getUserMedia(constraints);
+      request.then(stream => { if (state.stopped) releaseProbe(stream); }, () => {});
+      state.stream = await bounded('microphone', request, 5000);
+    }
     if (state.stopped || state.stream.getAudioTracks()[0]?.getSettings?.().echoCancellation !== true) {
       await teardown(state);
       return false;
@@ -78,6 +88,12 @@ export async function interruptStart(session, onDetect) {
   state.node.port.onmessage = ({ data }) => {
     // One ordered chunk in flight; overload drops audio instead of queuing it.
     if (state.stopped || state.busy >= 1) return;
+    // The first block precedes playback. Use it only as a route-ready
+    // signal so it cannot put a reply on hold before it has started.
+    if (!state.flowing) {
+      state.flowing = true;
+      if (prime) return;
+    }
     state.busy++;
     invoke('interrupt_audio', { session, samples: Array.from(data), guarded })
       .then(heard => { if (heard === 'complete') { teardown(state); } else if (heard === true && !state.stopped && !state.detected) { state.detected = true; onDetect(); } })
@@ -89,32 +105,58 @@ export async function interruptStart(session, onDetect) {
 export async function interruptStop() {
   if (active) await teardown(active);
 }
+export function interruptPriming() { return !!active && !active.flowing; }
 export function interruptActive() { return active !== null; }
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = interruptSupport)]
-    fn interrupt_support() -> js_sys::Promise;
+    fn interrupt_support(retain: bool) -> js_sys::Promise;
+    #[wasm_bindgen(js_name = releaseProbe)]
+    fn release_probe(stream: &JsValue);
+    #[wasm_bindgen(js_name = interruptPriming)]
+    pub fn priming() -> bool;
     #[wasm_bindgen(js_name = interruptGuard)]
     fn interrupt_guard(value: bool);
     #[wasm_bindgen(js_name = interruptStart)]
-    fn interrupt_start(session: &str, on_detect: &js_sys::Function) -> js_sys::Promise;
+    fn interrupt_start(
+        session: &str,
+        on_detect: &js_sys::Function,
+        checked: JsValue,
+        prime: bool,
+    ) -> js_sys::Promise;
     #[wasm_bindgen(js_name = interruptStop)]
     fn interrupt_stop() -> js_sys::Promise;
     #[wasm_bindgen(js_name = interruptActive)]
     fn interrupt_active() -> bool;
 }
 
-/// Check this webview once per session, then report it natively.
-pub async fn check_support() -> Result<bool, String> {
-    let result = JsFuture::from(interrupt_support())
+/// The first reply can hand its already checked track to the worklet.
+/// Cancellation, a stale turn or a failed native check drops it here.
+#[derive(Default)]
+pub struct Probe(JsValue);
+
+impl Drop for Probe {
+    fn drop(&mut self) {
+        release_probe(&self.0);
+    }
+}
+
+async fn check_support(probe: Option<&mut Probe>) -> Result<bool, String> {
+    let result = JsFuture::from(interrupt_support(probe.is_some()))
         .await
-        .map_err(crate::js_error)?
-        .as_string()
-        .unwrap_or_default();
-    let ok = result == "ok";
+        .map_err(crate::js_error)?;
+    let detail = if let Some(probe) = probe
+        && result.is_object()
+    {
+        probe.0 = result;
+        "ok".to_owned()
+    } else {
+        result.as_string().unwrap_or_default()
+    };
+    let ok = detail == "ok";
     call(
         "interrupt_support",
-        json!({"echoCancellation": ok, "detail": result}),
+        json!({"echoCancellation": ok, "detail": detail}),
     )
     .await?;
     Ok(ok)
@@ -158,7 +200,8 @@ fn speaking(v: &crate::View) -> bool {
 
 /// Probe before the first reply starts. Do not change the audio route in the
 /// middle of a clip, or compete with the separate approval capture.
-pub async fn prepare_reply(view: &Shared) {
+pub async fn prepare_reply(view: &Shared) -> Probe {
+    let mut probe = Probe::default();
     {
         let mut v = view.borrow_mut();
         let s = &v.snapshot;
@@ -172,20 +215,24 @@ pub async fn prepare_reply(view: &Shared) {
             || v.update_listening.is_some()
             || crate::dialog("panel").open()
         {
-            return;
+            return probe;
         }
         v.interrupt_checking = true;
     }
-    let ok = check_support().await.ok();
+    let ok = check_support(Some(&mut probe)).await.ok();
     let mut v = view.borrow_mut();
     if v.snapshot.settings.interrupt_enabled {
         v.interrupt_supported = ok;
     }
     v.interrupt_checking = false;
+    probe
 }
 
 /// Start, keep or stop listening to match the current state. Called each tick.
 pub fn sync(view: &Shared) {
+    sync_checked(view, Probe::default(), false);
+}
+pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
     let name = view.borrow().snapshot.settings.name.clone();
     interrupt_guard(says_name(&view.borrow().playing_text, &name));
     let want = wanted(view);
@@ -212,6 +259,8 @@ pub fn sync(view: &Shared) {
                 let ok = JsFuture::from(interrupt_start(
                     &session,
                     on_detect.as_ref().unchecked_ref(),
+                    std::mem::take(&mut probe.0),
+                    prime,
                 ))
                 .await
                 .map_err(crate::js_error)?;
@@ -490,7 +539,7 @@ pub fn install(view: &Shared) {
                 target.borrow_mut().interrupt_checking = true;
                 let checked = target.clone();
                 spawn_local(async move {
-                    let ok = check_support().await.ok();
+                    let ok = check_support(None).await.ok();
                     {
                         let mut v = checked.borrow_mut();
                         v.interrupt_supported = ok;

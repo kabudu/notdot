@@ -28,6 +28,10 @@ pub struct Report {
     pub first_audio_ms: u64,
     pub first_partial_ms: u64,
     pub capture_end_ms: u64,
+    #[serde(skip)]
+    capture_ended: Option<Instant>,
+    /// Time waiting for the final transcript after capture, excluding speech.
+    pub transcription_ms: Option<u64>,
     pub error_kind: Option<VoiceErrorKind>,
 }
 enum Input {
@@ -142,6 +146,9 @@ impl Streaming {
             )),
         };
         let mut report = self.report.lock().await;
+        report.transcription_ms = report
+            .capture_ended
+            .map(|end| end.elapsed().as_millis() as u64);
         report.completed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
         if result.codex {
             report.mode = if result.result.is_ok() {
@@ -692,12 +699,16 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
                         "voice-capture",
                         serde_json::json!({"phase":if valid{"ready"}else{"empty"},"token":token}),
                     );
-                    state.streaming.report.lock().await.capture_end_ms =
-                        std::time::SystemTime::now()
+                    {
+                        let mut report = state.streaming.report.lock().await;
+                        report.capture_ended = Some(Instant::now());
+                        report.capture_end_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_millis()
-                            .min(u128::from(u64::MAX)) as u64;
+                            .min(u128::from(u64::MAX))
+                            as u64;
+                    }
                     if valid {
                         let slot = state.streaming.inner.lock().await;
                         if let Some(s) = slot.as_ref().filter(|s| s.token == token)
@@ -831,6 +842,8 @@ mod tests {
                     })
                     .is_ok()
             );
+            manager.report.lock().await.capture_ended =
+                Some(Instant::now() - Duration::from_millis(250));
             if cancelled {
                 manager.cancel_current().await;
                 assert!(manager.take("clip", true).await.is_err());
@@ -839,7 +852,15 @@ mod tests {
                     manager.take("clip", true).await,
                     Ok(Some(Transcript::Codex(Err(_))))
                 ));
-                assert_eq!(manager.report.lock().await.mode, "codex_failed");
+                let report = manager.report.lock().await;
+                assert_eq!(report.mode, "codex_failed");
+                assert!(report.transcription_ms.is_some_and(|ms| ms >= 250));
+                assert!(
+                    serde_json::to_value(&*report)
+                        .unwrap()
+                        .get("capture_ended")
+                        .is_none()
+                );
             }
         }
     }
