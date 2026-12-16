@@ -174,7 +174,7 @@ The ElevenLabs subscription pool is **not a guaranteed combined STT/TTS balance*
 
 In Settings → Hands-free voice, enable **Listen for my wake phrase**, save, then close Settings. The default phrase follows the companion name: **Hey Ava**, for example. Name-only activation is optional and more prone to false triggers. Wake names currently use English letters, spaces, apostrophes and hyphens; the companion can have another name when wake listening is off.
 
-A small green dot on the orb means wake listening is armed. A short local tone and the listening animation signal activation. After that, speak your request; pause briefly after the wake phrase to avoid clipping the first word. Rust records only audio after activation, stops after 1.2 seconds of silence following speech, and uses the existing STT → Terra → TTS flow. Listening resumes after playback and a short cooldown.
+A small green dot on the orb means wake listening is armed. A short local tone and the listening animation signal activation. After that, speak your request; pause briefly after the wake phrase to avoid clipping the first word. After activation, notdot usually waits about 0.6 seconds after it detects the end of a fluent request. It gives you longer for short answers, approvals, longer dictation and speech with pauses. Listening resumes after playback and a short cooldown.
 
 Eight seconds without a request discards capture; requests are bounded to 30 seconds and under 8.1 MB of PCM WAV. No background recording is written to disk or sent to a service.
 

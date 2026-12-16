@@ -90,9 +90,24 @@ export async function interruptStart(session, onDetect, checked, prime) {
     if (state.stopped || state.busy >= 1) return;
     // WebKit may supply zero-filled buffers during a Mac device switch.
     // Discard pre-roll locally until playback begins, even on timeout.
-    if (state.prime) {
-      state.flowing ||= !navigator.userAgent?.includes('Macintosh') || data.some(x => x !== 0);
-      return;
+    // If speech was already present during warm-up, wait for a fresh
+    // onset. Preserve only levels, never the pre-playback samples. Six
+    // quiet 100 ms blocks avoid rearming between words in the background.
+    if (state.prime || state.quietNeeded) {
+      let power = 0;
+      for (const sample of data) power += sample * sample;
+      const rms = Math.sqrt(power / data.length);
+      if (state.prime) {
+        state.flowing ||= !navigator.userAgent?.includes('Macintosh') || rms > 0;
+        state.peak = Math.max(state.peak || 0, rms);
+      }
+      if (rms > .02 || (state.quietNeeded && rms > .006)) state.quietNeeded = 6;
+      else if (state.quietNeeded) state.quietNeeded--;
+      if (state.prime) return;
+      // A much louder new voice can cut in over steady background sound.
+      // Otherwise keep the native session alive with silence alone.
+      if (rms > state.peak * 3) state.quietNeeded = 0;
+      if (state.quietNeeded) data.fill(0);
     }
     state.busy++;
     invoke('interrupt_audio', { session, samples: Array.from(data), guarded })
@@ -194,7 +209,7 @@ pub fn wanted(view: &Shared) -> bool {
         && !crate::dialog("panel").open()
         && (speaking(&v) || preparing(&v))
 }
-// Start the device switch during inference. Stay below the native five-second
+// Start the device switch during inference. Stay below the native first-packet
 // idle lease even for a slow turn. The worklet discards every pre-roll block.
 fn preparing(v: &crate::View) -> bool {
     v.speech_worker
@@ -206,7 +221,7 @@ fn preparing(v: &crate::View) -> bool {
         && v.snapshot.settings_pending.is_none()
         && v.reply_timing.submitted.is_some_and(|start| {
             let age = crate::conversation_now() - start;
-            (900.0..4300.0).contains(&age)
+            (500.0..12_500.0).contains(&age)
         })
 }
 /// Only a companion reply owns an interruptible turn. Opening a microphone
@@ -273,7 +288,7 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
                     return Ok(());
                 }
                 let turn = target.borrow().snapshot.speech.turn.clone();
-                let session = call("interrupt_begin", json!({"turn":turn})).await?;
+                let session = call("interrupt_begin", json!({"turn":turn,"prime":prime})).await?;
                 let session = session.as_string().ok_or("No session")?;
                 if stale() || !wanted(&target) {
                     stop_listening().await;

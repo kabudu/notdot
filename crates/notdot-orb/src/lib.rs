@@ -1863,7 +1863,10 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             interruption::sync_checked(&view, probe, first_sentence);
             // A connected worklet can precede the device route change. Wait for
             // its first 100 ms block, with a hard limit for silent devices.
-            for _ in 0..80 {
+            // Timers can be coalesced under load. Count elapsed time rather
+            // than assuming every 10 ms timer fires on schedule.
+            let deadline = conversation_now() + 800.;
+            while conversation_now() < deadline {
                 if !first_sentence
                     || view.borrow().generation != generation
                     || (!view.borrow().interrupt_checking

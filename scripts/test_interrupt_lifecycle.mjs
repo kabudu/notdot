@@ -105,4 +105,39 @@ function fixture() {
   assert.match(await probe, /unsupported/);
   assert.equal(stream.track.stopped, true, 'never retain a track without echo cancellation');
 }
-console.log('Interruption lifecycle: 7 regression scenarios passed');
+{
+  const f = fixture();
+  const stream = f.stream();
+  let detected = 0;
+  f.box.window.__TAURI__.core.invoke = async (_,args) => args.samples.some(x => x !== 0);
+  await f.box.interruptStart('background', () => { detected++; }, stream, true);
+  const packet = async level => {
+    f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(level)});
+    await flush();
+  };
+  await packet(.08);
+  f.box.interruptArm();
+  await packet(.07);
+  await packet(.08);
+  assert.equal(detected, 0, 'ongoing background speech is not a fresh interruption');
+  for (let n=0;n<4;n++) await packet(.001);
+  await packet(.08);
+  assert.equal(detected, 0, 'a pause between words is not a fresh interruption');
+  for (let n=0;n<6;n++) await packet(0);
+  await packet(.02);
+  assert.equal(detected, 1, 'new speech after quiet is still heard');
+  const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
+}
+{
+  const f = fixture();
+  let detected = 0;
+  f.box.window.__TAURI__.core.invoke = async (_,args) => args.samples.some(x => x !== 0);
+  await f.box.interruptStart('louder', () => { detected++; }, f.stream(), true);
+  f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(.03)});
+  f.box.interruptArm();
+  f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(.12)});
+  await flush();
+  assert.equal(detected, 1, 'a louder new voice can cut in without waiting for quiet');
+  const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
+}
+console.log('Interruption lifecycle: 9 regression scenarios passed');

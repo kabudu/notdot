@@ -792,6 +792,7 @@ struct Capture {
     total: usize,
     speech: usize,
     silence: usize,
+    paused: bool,
 }
 enum End {
     Continue,
@@ -802,13 +803,27 @@ impl Capture {
     fn accept(&mut self, samples: &[f32], rate: u32, voiced: bool) -> End {
         self.total += samples.len();
         if voiced {
+            // Ignore leading silence. A pause within the request suggests
+            // a slower cadence, so keep the full allowance for the next one.
+            self.paused |= self.speech > 0 && self.silence >= rate as usize * 2 / 5;
             self.speech += samples.len();
             self.silence = 0;
         } else {
             self.silence += samples.len();
         }
         self.samples.extend_from_slice(samples);
-        if self.speech >= rate as usize / 5 && self.silence >= rate as usize * 6 / 5 {
+        // Silero also waits for quiet before reporting the end of speech.
+        // Keep short lead-ins, approvals and extended dictation conservative.
+        let fluent = self.speech >= rate as usize
+            && self.speech < rate as usize * 8
+            && !self.paused
+            && self.limit_secs != Some(12);
+        let endpoint = if fluent {
+            rate as usize * 3 / 5
+        } else {
+            rate as usize * 6 / 5
+        };
+        if self.speech >= rate as usize / 5 && self.silence >= endpoint {
             return End::Submit;
         }
         if self.total >= (rate as usize * self.limit_secs.unwrap_or(30) as usize).min(4_000_000) {
@@ -2446,7 +2461,8 @@ mod tests {
                         End::Continue
                     ));
                 }
-                for _ in 0..59 {
+                // Three fluent seconds should use the 600 ms endpoint.
+                for _ in 0..29 {
                     assert!(matches!(
                         capture.accept(&frame, rate as u32, false),
                         End::Continue
@@ -2481,6 +2497,28 @@ mod tests {
         });
         assert!(wake.start_followup("muted", 8).is_err());
     }
+    #[test]
+    fn fluent_endpoint_keeps_room_for_hesitation_and_approvals() {
+        for rate in [16_000, 48_000] {
+            for (gap, limit, expected) in
+                [(0, 60, 600), (400, 60, 1200), (0, 12, 1200), (300, 30, 600)]
+            {
+                let mut c = Capture {
+                    limit_secs: Some(limit),
+                    ..Default::default()
+                };
+                let mut feed =
+                    |ms, voice| c.accept(&vec![0.; (rate * ms / 1000u32) as usize], rate, voice);
+                assert!(matches!(feed(800, false), End::Continue));
+                assert!(matches!(feed(500, true), End::Continue));
+                assert!(matches!(feed(gap, false), End::Continue));
+                assert!(matches!(feed(700, true), End::Continue));
+                assert!(matches!(feed(expected - 20, false), End::Continue));
+                assert!(matches!(feed(20, false), End::Submit));
+            }
+        }
+    }
+
     #[test]
     fn endpoint_requires_speech_then_silence_and_bounds_recording() {
         let mut capture = Capture::default();

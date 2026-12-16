@@ -1,5 +1,20 @@
 # OpenAI voice options
 
+## Matching recordings on macOS, 16 December 2026
+
+Three synthetic questions ran twice per recogniser in alternating order, with Astra 6.3 Medium and progressive ElevenLabs playback. All 12 completed trials preserved the question. Times below are medians in seconds. The last spoken word is estimated from the last 20 ms frame above 0.003 peak amplitude. Playback start is the player event. Hardware output latency is excluded.
+
+| Recogniser | End detection | Final text after capture | First answer | Speech synthesis | Player start | End of speech to playback | Previous total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Deepgram Flux | 0.77 | 0.26 | 2.32 | 0.20 | 0.020 | 3.64 | 4.22 |
+| Codex clip | 0.77 | 2.64 | 2.11 | 0.14 | 0.016 | 6.16 | 7.73 |
+
+Totals are calculated per turn before taking medians. The earlier runs used the same clips but a different order. The shorter silence window saved about 600 ms. Answer time varies between runs. One additional Flux playback did not return an idle event within 42 seconds and was retried. During timing, the local detector logged onsets without pausing the player or sending microphone audio. The final five trials also tested disabling automatic gain. This was a timing comparison, not an interruption success rate.
+
+The detector also triggered during two silent playback controls. In both cases, high microphone levels began before playback. The new local guard waits for a gap in sound that was already present, while allowing a much louder onset through. Replaying four level traces suppressed two of three unwanted onsets. A separate sound after a quiet gap could still trigger it. Four subsequent Mac trials (two per provider) recorded no detections or stalls. Room conditions varied. These checks do not establish performance with a person interrupting in a noisy room.
+
+The [upstream report](https://github.com/openai/codex/issues/59723#issuecomment-7769186556) covers transcription-only session startup with ChatGPT sign-in. WebSocket required API key authentication. WebRTC rejected this mode before media negotiation. A successful start acknowledgement alone does not prove a streaming session is usable.
+
 ## Desktop response timing, 16 December 2026
 
 The experimental recogniser still sends one completed recording. The installed Codex CLI 0.178.0-alpha.5 exposes live conversation, but its generated app-server schema has no transcription-only mode that prevents delegation. We kept the isolated dictation thread and the normal approval path. Preparing the WAV now copies the captured samples directly. Removing quiet edges did not consistently improve recognition time, so no audio is trimmed.

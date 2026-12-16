@@ -53,8 +53,25 @@ pub struct Owner {
 struct Session {
     id: String,
     last_audio: Instant,
+    priming: bool,
     owner: Owner,
     utterance: Utterance,
+}
+
+impl Session {
+    fn accept_packet(&mut self, now: Instant) -> bool {
+        let limit = if self.priming {
+            Duration::from_secs(15)
+        } else {
+            IDLE_LIMIT
+        };
+        if now.duration_since(self.last_audio) > limit {
+            return false;
+        }
+        self.priming = false;
+        self.last_audio = now;
+        true
+    }
 }
 
 #[derive(Default)]
@@ -82,6 +99,10 @@ impl Utterance {
         }
         // Require consecutive detections before stopping playback. Keep the
         // first packet in pre-roll so even a short "Stop" is sent in full.
+        // Silero can still report speech for a block of silence after a
+        // transient. Don't let that tail alone confirm a new interruption.
+        // Preserve every block in pre-roll and keep quiet speech once started.
+        let speech = speech && (self.speaking || samples.iter().any(|x| x.abs() >= 0.00015));
         let onset = speech && self.candidate && !self.speaking;
         self.candidate = speech;
         self.speaking |= onset;
@@ -370,6 +391,7 @@ pub fn interrupt_status(state: State<'_, std::sync::Arc<AppState>>) -> Option<Su
 pub async fn interrupt_begin(
     state: State<'_, std::sync::Arc<AppState>>,
     turn: String,
+    prime: bool,
 ) -> Result<String, String> {
     if let Some(why) = refusal(&state).await {
         return Err(why.into());
@@ -413,6 +435,7 @@ pub async fn interrupt_begin(
     i.session = Some(Session {
         id: id.clone(),
         last_audio: Instant::now(),
+        priming: prime,
         owner,
         utterance: Utterance::default(),
     });
@@ -446,11 +469,12 @@ pub async fn interrupt_audio(
         let Some(open) = i.session.as_mut().filter(|s| s.id == session) else {
             return Err("Interrupt listening ended".into());
         };
-        if current.as_ref() != Some(&open.owner) || open.last_audio.elapsed() > IDLE_LIMIT {
+        // The webview discards audio locally during inference. Only the
+        // first packet gets extra time, never a gap in active capture.
+        if current.as_ref() != Some(&open.owner) || !open.accept_packet(Instant::now()) {
             i.session = None;
             return Err("Interrupt listening ended".into());
         }
-        open.last_audio = Instant::now();
         open.owner.clone()
     };
     let interrupt = state.inner().clone();
@@ -666,37 +690,47 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
     ) {
         return Outcome::Stop;
     }
-    // notdot's own words picked up despite echo cancellation: most of what
-    // was heard is a contiguous run of the reply text.
-    let reply = words(reply);
-    if heard.len() >= 2 && !reply.is_empty() {
-        let longest = (0..reply.len())
-            .map(|start| {
-                heard
-                    .iter()
-                    .zip(&reply[start..])
-                    .take_while(|(a, b)| a == b)
-                    .count()
-            })
-            .max()
-            .unwrap_or(0);
-        let within = (0..heard.len())
-            .map(|from| {
-                (0..reply.len())
-                    .map(|start| {
-                        heard[from..]
-                            .iter()
-                            .zip(&reply[start..])
-                            .take_while(|(a, b)| a == b)
-                            .count()
-                    })
-                    .max()
-                    .unwrap_or(0)
-            })
-            .max()
-            .unwrap_or(0)
-            .max(longest);
-        if within * 10 >= heard.len() * 7 {
+    // Recognition can render the same number as digits or speech. Match
+    // numeric fragments too, without swallowing a single-word correction
+    // like a place name. A steering prefix remains part of the request.
+    let mut reply = words(reply);
+    for token in heard.iter_mut().chain(reply.iter_mut()) {
+        if let Some(n) = [
+            "zero",
+            "one",
+            "two",
+            "three",
+            "four",
+            "five",
+            "six",
+            "seven",
+            "eight",
+            "nine",
+            "ten",
+            "eleven",
+            "twelve",
+            "thirteen",
+            "fourteen",
+            "fifteen",
+            "sixteen",
+            "seventeen",
+            "eighteen",
+            "nineteen",
+            "twenty",
+        ]
+        .iter()
+        .position(|w| *w == token)
+        {
+            *token = n.to_string();
+        }
+    }
+    let numeric = heard.len() == 1 && heard[0].bytes().all(|b| b.is_ascii_digit());
+    if (heard.len() >= 2 || numeric) && !reply.is_empty() {
+        let required = (heard.len() * 7).div_ceil(10);
+        if heard
+            .windows(required)
+            .any(|fragment| reply.windows(required).any(|part| part == fragment))
+        {
             return Outcome::Resume("That sounded like my own voice, so I'll carry on.");
         }
     }
@@ -744,7 +778,7 @@ mod tests {
             "idle audio is only a half-second pre-roll"
         );
         assert!(!capture.push(&[0.3; 1600], true), "ignore one transient");
-        assert!(!capture.push(&[0.; 1600], false));
+        assert!(!capture.push(&[0.00001; 1600], true), "silent VAD tail");
         assert!(!capture.push(&[0.1; 1600], true), "start a new candidate");
         assert!(
             capture.push(&[0.2; 1600], true),
@@ -872,6 +906,41 @@ mod tests {
             classify("what about tomorrow", reply, "..."),
             Outcome::Request("what about tomorrow".into())
         );
+    }
+
+    #[test]
+    fn longer_preparation_is_bounded_and_only_applies_before_audio() {
+        let now = Instant::now();
+        let session = || Session {
+            id: String::new(),
+            last_audio: now,
+            priming: true,
+            owner: Owner {
+                profile: notdot_core::profiles::ProfileId::random(),
+                epoch: 0,
+                turn: "reply".into(),
+            },
+            utterance: Utterance::default(),
+        };
+        assert!(!session().accept_packet(now + Duration::from_secs(16)));
+        let mut primed = session();
+        assert!(primed.accept_packet(now + Duration::from_secs(12)));
+        assert!(!primed.accept_packet(now + Duration::from_secs(18)));
+    }
+
+    #[test]
+    fn numeric_echo_does_not_create_another_turn() {
+        let reply = "Five plus seven is 12.";
+        for echo in ["twelve", "12.", "is twelve", "5 plus 7 is twelve"] {
+            assert!(matches!(classify(echo, reply, "Ava"), Outcome::Resume(_)));
+        }
+        for change in ["thirteen", "Actually, make it thirteen"] {
+            assert!(matches!(
+                classify(change, reply, "Ava"),
+                Outcome::Request(_)
+            ));
+        }
+        assert_eq!(classify("Stop", reply, "Ava"), Outcome::Stop);
     }
 
     async fn ready(state: &std::sync::Arc<AppState>, turn: &str) {
