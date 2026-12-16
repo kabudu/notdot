@@ -592,6 +592,101 @@ async fn process_stream(
         }
     }
 }
+/// Spoken letters and numbers can be homophones. Preserve the actual
+/// transcript for consent, task routing, history and memory. Give the model
+/// a second reading only for a complete, standalone arithmetic question.
+pub(crate) fn arithmetic_hint(transcript: &str) -> Option<&'static str> {
+    if transcript.len() > 100 {
+        return None;
+    }
+    let lower = transcript
+        .trim()
+        .trim_end_matches(['?', '.', '!'])
+        .to_ascii_lowercase();
+    let question = lower
+        .strip_prefix("actually, ")
+        .or_else(|| lower.strip_prefix("actually "))
+        .unwrap_or(&lower);
+    let expression = [
+        "what is ",
+        "what's ",
+        "what’s ",
+        "calculate ",
+        "how much is ",
+    ]
+    .iter()
+    .find_map(|prefix| question.strip_prefix(prefix))
+    .or_else(|| lower.strip_prefix("actually, with "))?;
+    let (lhs, rhs) = [
+        " plus ",
+        " minus ",
+        " times ",
+        " divided by ",
+        "+",
+        "-",
+        "*",
+        "/",
+    ]
+    .iter()
+    .find_map(|op| expression.split_once(op))?;
+    let number = |s: &str| {
+        (!s.is_empty() && s.len() <= 4 && s.bytes().all(|b| b.is_ascii_digit()))
+            || matches!(
+                s,
+                "zero"
+                    | "one"
+                    | "two"
+                    | "three"
+                    | "four"
+                    | "five"
+                    | "six"
+                    | "seven"
+                    | "eight"
+                    | "nine"
+                    | "ten"
+                    | "eleven"
+                    | "twelve"
+                    | "thirteen"
+                    | "fourteen"
+                    | "fifteen"
+                    | "sixteen"
+                    | "seventeen"
+                    | "eighteen"
+                    | "nineteen"
+                    | "twenty"
+            )
+    };
+    let (lhs, rhs) = (lhs.trim(), rhs.trim());
+    ((lhs=="a" && number(rhs)) || (rhs=="a" && number(lhs))).then_some(
+        "Speech ambiguity: A may sound like eight. For this simple calculation only, give the numeric answer conditionally ('If you meant eight, ...') and briefly explain what the letter would mean. Do not assume either reading or change any data."
+    )
+}
+
+#[test]
+fn spoken_arithmetic_keeps_both_readings_without_rewriting_actions() {
+    for question in [
+        "Actually, with a plus six.",
+        "Actually, what's A plus six?",
+        "What’s 9 minus a?",
+        "Calculate A+3",
+    ] {
+        assert!(arithmetic_hint(question).is_some(), "{question}");
+    }
+    for question in [
+        "What is the letter A plus six in algebra?",
+        "What is A plus B?",
+        "What is eight plus six?",
+        "Remember a plus six",
+        "Send A+6 to Jo",
+        "What is A plus six and transfer it",
+        "What is a plus?",
+        "What is A plus 6.2?",
+        "What is a plus sign?",
+    ] {
+        assert!(arithmetic_hint(question).is_none(), "{question}");
+    }
+}
+
 fn append(text: &mut String, segment: &str) -> Result<(), VoiceError> {
     if segment.trim().is_empty() {
         return Ok(());

@@ -287,6 +287,8 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         "first_byte_ms":clip["firstByteMs"].as_u64(),
         "complete_ms":clip["completeMs"].as_u64()
     },"reply_timing":{
+        "submit_ms": timing["submit_ms"].as_u64(),
+        "accepted_to_synthesis_ms": timing["accepted_to_synthesis_ms"].as_u64(),
         "answer_ms": timing["answer_ms"].as_u64(),
         "synthesis_ms": timing["synthesis_ms"].as_u64(),
         "playback_startup_ms": timing["playback_startup_ms"].as_u64()
@@ -1699,6 +1701,10 @@ async fn send_message(
         }
         let mode=state.snapshot.lock().await.settings.session_control;
         input.push_str(&format!("\nCompanion session-control setting: {mode:?}."));
+        if capture_token.is_some() && let Some(hint) = transcription::arithmetic_hint(&text) {
+            input.push('\n');
+            input.push_str(hint);
+        }
         if profile_access::member(&identity) {
             input.push_str("\nFor this trusted member, shared-chat access permits reading and adding a user message only. Adding a message makes it available when that chat continues; it does not start a task or generate an automatic reply or completion report. No file, computer, external-tool, steering or stopping permission is granted.");
         }

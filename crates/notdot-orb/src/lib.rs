@@ -60,7 +60,12 @@ export function watchClip(audio) {
     audio.addEventListener('emptied', reset);
 }
 export function playbackStats() { return {...playback}; }
-export function listenOpening(f){return window.__TAURI__.event.listen('reply-opening',()=>f())}
+let openingTick;
+export function listenOpening(f){
+  openingTick = () => f(true);
+  return window.__TAURI__.event.listen('reply-opening', openingTick);
+}
+export function retryOpening(){ if (openingTick) queueMicrotask(openingTick); }
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
@@ -124,6 +129,8 @@ extern "C" {
     #[wasm_bindgen(js_name=playbackStats)]
     fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
+    #[wasm_bindgen(js_name=retryOpening)]
+    fn retry_opening();
     #[wasm_bindgen(js_name=listenOpening)]
     fn listen_opening(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
@@ -271,6 +278,7 @@ struct EncodedAudio {
 #[derive(Default)]
 struct ReplyTiming {
     submitted: Option<f64>,
+    accepted: Option<f64>,
     synthesis: Option<f64>,
     received: Option<f64>,
     playing: Option<f64>,
@@ -282,6 +290,8 @@ impl ReplyTiming {
             start.zip(end).map(|(a, b)| (b - a).round() as u64)
         };
         json!({
+            "submit_ms": elapsed(self.submitted, self.accepted),
+            "accepted_to_synthesis_ms": elapsed(self.accepted, self.synthesis),
             "answer_ms": elapsed(self.submitted, self.synthesis),
             "synthesis_ms": elapsed(self.synthesis, self.received),
             "playback_startup_ms": elapsed(self.received, self.playing)
@@ -321,6 +331,7 @@ struct View {
     audio_ended: Option<Closure<dyn FnMut()>>,
     speech_worker: bool,
     polling: bool,
+    opening_pending: bool,
     native_manual: bool,
     capture_token: Option<String>,
     /// The capture this window just ended. The native status can report it as
@@ -2166,6 +2177,7 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
             return Ok(());
         }
         v.voice_pending = true;
+        v.reply_timing.accepted = Some(conversation_now());
         v.reply_turn = turn;
         v.speech_queue = speech_queue::SpeechQueue::default();
     }
@@ -3432,7 +3444,7 @@ pub fn start() -> Result<(), JsValue> {
     capture_callback.forget();
     let target = view.clone();
     let first = Rc::new(RefCell::new(true));
-    let tick = Closure::<dyn FnMut()>::new(move || {
+    let tick = Closure::<dyn FnMut(bool)>::new(move |notified: bool| {
         {
             let mut v = target.borrow_mut();
             let now = js_sys::Date::now();
@@ -3457,7 +3469,13 @@ pub fn start() -> Result<(), JsValue> {
             } else {
                 500.
             };
-            if v.polling || (now >= v.last_poll_at && now - v.last_poll_at < interval) {
+            // A reply event can arrive while a stale snapshot is in flight.
+            // Coalesce signals and refresh immediately after the pending read.
+            if v.polling {
+                v.opening_pending |= notified;
+                return;
+            }
+            if !notified && now >= v.last_poll_at && now - v.last_poll_at < interval {
                 return;
             }
             v.last_poll_at = now;
@@ -4070,14 +4088,18 @@ pub fn start() -> Result<(), JsValue> {
                 }
                 Err(e) => message(e),
             }
-            target.borrow_mut().polling = false;
+            let mut v = target.borrow_mut();
+            v.polling = false;
+            if std::mem::take(&mut v.opening_pending) {
+                retry_opening();
+            }
         });
     });
     window().set_interval_with_callback_and_timeout_and_arguments_0(
         tick.as_ref().unchecked_ref(),
         100,
     )?;
-    // The interval remains a fallback if an event races an in-flight poll.
+    // The interval remains a fallback if the event subscription fails.
     let opening = listen_opening(tick.as_ref().unchecked_ref());
     spawn_local(async move {
         let _ = JsFuture::from(opening).await;
@@ -4643,6 +4665,7 @@ async fn review_memories() -> Result<(), String> {
 fn reply_timing_only_counts_completed_stages() {
     let mut timing = ReplyTiming {
         submitted: Some(100.0),
+        accepted: Some(160.0),
         synthesis: Some(1100.0),
         ..Default::default()
     };
@@ -4652,6 +4675,6 @@ fn reply_timing_only_counts_completed_stages() {
     timing.playing = Some(1560.0);
     assert_eq!(
         timing.report(),
-        json!({"answer_ms":1000, "synthesis_ms":320, "playback_startup_ms":140})
+        json!({"submit_ms":60,"accepted_to_synthesis_ms":940,"answer_ms":1000, "synthesis_ms":320, "playback_startup_ms":140})
     );
 }
