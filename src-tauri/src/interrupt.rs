@@ -669,6 +669,12 @@ pub async fn interrupt_collect(
             .await
             .map_err(crate::Heard::Failed),
     };
+    let heard = match heard {
+        Ok(text) if completion.stats.is_some_and(|s| s.uncertain) => {
+            Err(crate::Heard::Uncertain(text))
+        }
+        other => other,
+    };
     let result = crate::interrupt_result(&state, &token, heard, continuity).await;
     #[cfg(debug_assertions)]
     if crate::is_qa(&_app)
@@ -722,6 +728,32 @@ fn words(text: &str) -> Vec<String> {
         .map(str::to_lowercase)
         .collect()
 }
+pub fn checked_request(text: &str, reply: &str, name: &str, uncertain: bool) -> Outcome {
+    match classify(text, reply, name) {
+        Outcome::Request(_) if uncertain => {
+            Outcome::Resume("I couldn’t hear that clearly, so I’ll carry on.")
+        }
+        outcome => outcome,
+    }
+}
+
+#[test]
+fn unclear_speech_can_stop_but_cannot_redirect_playback() {
+    let change = "Actually, tell me about Leeds";
+    assert_eq!(
+        checked_request("Stop", "a reply", "Ava", true),
+        Outcome::Stop
+    );
+    assert!(matches!(
+        checked_request(change, "a reply", "Ava", true),
+        Outcome::Resume(_)
+    ));
+    assert!(matches!(
+        checked_request(change, "a reply", "Ava", false),
+        Outcome::Request(_)
+    ));
+}
+
 /// Classify a recognised interruption against the reply that was playing.
 pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
     let name = words(wake_name);

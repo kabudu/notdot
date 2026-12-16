@@ -569,6 +569,7 @@ async fn transcribe_wake(state: State<'_, Arc<AppState>>, id: u64) -> Result<Val
     }
     let text = match heard {
         Ok(text) => text,
+        Err(Heard::Uncertain(_)) => return Ok(json!({"refusal": REPEAT_REQUEST})),
         Err(Heard::Refused(line)) => return Ok(json!({ "refusal": line })),
         Err(Heard::Failed(error)) => return Err(error),
     };
@@ -593,8 +594,9 @@ async fn interrupt_result(
         return json!({"interrupt": "resume", "line": "That interruption expired."});
     };
     let resume = |line: &str| json!({"interrupt": "resume", "line": line});
+    let uncertain = matches!(heard, Err(Heard::Uncertain(_)));
     let text = match heard {
-        Ok(text) => text,
+        Ok(text) | Err(Heard::Uncertain(text)) => text,
         Err(Heard::Refused(_)) => {
             return resume("I didn't recognise that voice, so I'll carry on.");
         }
@@ -619,15 +621,19 @@ async fn interrupt_result(
         let s = state.snapshot.lock().await;
         (s.reply.clone(), s.settings.name.clone())
     };
-    match interrupt::classify(&text, &reply, &name) {
+    match interrupt::checked_request(&text, &reply, &name, uncertain) {
         interrupt::Outcome::Resume(line) => resume(line),
         interrupt::Outcome::Stop => json!({"interrupt": "stop"}),
         interrupt::Outcome::Request(text) => json!({"interrupt": "request", "text": text}),
     }
 }
 
-/// Why a capture produced no transcript.
+const REPEAT_REQUEST: &str = "I didn’t catch that clearly. Please say it again.";
+
+/// Why a capture produced no usable transcript.
 enum Heard {
+    // Can only be used to stop playback, never to start work or approve it.
+    Uncertain(String),
     /// Refused on this computer by the trusted-voice checks; spoken to the user.
     Refused(String),
     /// The recognition service or the capture failed.
@@ -680,6 +686,10 @@ async fn recognise_capture(
                 }
                 Err(error) => Err(Heard::Failed(error.to_string())),
             };
+        }
+        Ok(Some(transcription::Transcript::Uncertain(text))) => {
+            let text = quota::finish(state, &provider, generation, "stt", Ok(text)).await?;
+            return Err(Heard::Uncertain(text));
         }
         Ok(Some(transcription::Transcript::Service(text))) => {
             return Ok(quota::finish(state, &provider, generation, "stt", Ok(text)).await?);
@@ -955,6 +965,7 @@ async fn answer_host_by_voice(
     let transcript = recognise_capture(&state, provider, generation, &token, audio)
         .await
         .map_err(|error| match error {
+            Heard::Uncertain(_) => REPEAT_REQUEST.to_owned(),
             Heard::Refused(message) | Heard::Failed(message) => message,
         })?;
     let allow = host_voice_answer(&transcript)

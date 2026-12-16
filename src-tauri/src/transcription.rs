@@ -21,6 +21,7 @@ pub struct Report {
     pub mode: String,
     pub sample_rate: u32,
     pub stats_available: bool,
+    pub uncertain: bool,
     pub audio_chunks: u64,
     pub partial_events: u64,
     pub committed_segments: u64,
@@ -41,6 +42,7 @@ enum Input {
 #[derive(Debug)]
 pub enum Transcript {
     Service(String),
+    Uncertain(String),
     Codex(Result<String, VoiceError>),
 }
 pub(crate) struct Completion {
@@ -168,6 +170,7 @@ impl Streaming {
         }
         report.stats_available = result.stats.is_some();
         if let Some(stats) = result.stats {
+            report.uncertain = stats.uncertain;
             report.audio_chunks = stats.audio_chunks;
             report.partial_events = stats.partial_events;
             report.committed_segments = stats.committed_segments;
@@ -178,7 +181,11 @@ impl Streaming {
             Ok(text) => {
                 report.mode = "streaming".into();
                 report.error_kind = None;
-                Ok(Some(Transcript::Service(text)))
+                Ok(Some(if result.stats.is_some_and(|s| s.uncertain) {
+                    Transcript::Uncertain(text)
+                } else {
+                    Transcript::Service(text)
+                }))
             }
             Err(error) => {
                 report.error_kind = Some(error.kind);
@@ -924,6 +931,40 @@ mod tests {
             "segment1"
         );
         assert_eq!((stream.commits, stream.bytes), (1, 4));
+    }
+
+    #[tokio::test]
+    async fn uncertain_final_is_neither_actionable_nor_retried() {
+        let manager = Streaming::default();
+        let (answer, result) = oneshot::channel();
+        let (input, _) = mpsc::channel(1);
+        *manager.inner.lock().await = Some(Session {
+            input,
+            token: "clip".into(),
+            started: Instant::now(),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            result: Some(result),
+            task: tokio::spawn(async {}),
+        });
+        assert!(
+            answer
+                .send(Completion {
+                    codex: false,
+                    result: Ok("Allow this action".to_owned()),
+                    stats: Some(StreamStats {
+                        uncertain: true,
+                        ..Default::default()
+                    }),
+                })
+                .is_ok()
+        );
+        assert!(matches!(
+            manager.take("clip", true).await.unwrap(),
+            Some(Transcript::Uncertain(_))
+        ));
+        let report = serde_json::json!(&*manager.report.lock().await);
+        assert_eq!(report["uncertain"], true);
+        assert!(!report.to_string().contains("Allow this action"));
     }
 
     #[tokio::test]
