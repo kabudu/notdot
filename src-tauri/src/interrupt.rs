@@ -78,7 +78,7 @@ impl Session {
 #[derive(Default)]
 struct Utterance {
     audio: zeroize::Zeroizing<Vec<f32>>,
-    // A single 100 ms detection can be a transient after playback starts.
+    // A single detection can be a transient after playback starts.
     candidate: bool,
     floor: f32,
     speaking: bool,
@@ -89,7 +89,7 @@ struct Utterance {
     complete: bool,
 }
 /// Silence that ends an utterance, at 16 kHz.
-const ENDPOINT: usize = 9_600; // 600 ms
+const ENDPOINT: usize = 8_960; // 560 ms
 /// After only a word or two ("Actually…", "Wait…") people often pause before
 /// the request itself; wait longer so the request is not cut to its lead-in.
 const LEAD_IN_ENDPOINT: usize = 19_200; // 1.2 s
@@ -133,16 +133,21 @@ impl Utterance {
             } else {
                 self.quiet + samples.len()
             };
-            let endpoint = if self.voiced <= 4_800 && !self.paused {
-                // Very short commands still allow an 800 ms hesitation.
+            let endpoint = if self.voiced <= 4_000 && !self.paused {
+                // Brief commands have a shorter tail. Longer lead-ins keep their full pause.
                 // This only ends capture. Only final, verified text can stop playback.
+                11_200
+            } else if self.voiced <= 4_800 && !self.paused {
+                // A short lead-in may still have a long hesitation.
                 14_400
             } else if self.voiced < LEAD_IN_SPEECH {
                 LEAD_IN_ENDPOINT
             } else if self.voiced >= 16_000 && !self.paused {
                 // Silero already includes a silence tail. A fluent steering
-                // request can finish after three more 100 ms packets.
-                4_800
+                // request can finish after a further 200 ms of quiet.
+                3_200
+            } else if !self.paused {
+                7_680
             } else {
                 ENDPOINT
             };
@@ -919,10 +924,7 @@ mod tests {
         }
         assert!(!steer.complete);
         steer.push(&[0.; 1600], false);
-        assert!(
-            steer.complete,
-            "600 ms after a full request ends it promptly"
-        );
+        assert!(steer.complete, "a full request ends by 600 ms");
         let mut long = super::Utterance::default();
         for _ in 0..200 {
             long.push(&[0.2; 1600], true);
@@ -950,7 +952,7 @@ mod tests {
         }
         assert!(!u.push(&[0.005; 1600], true));
         assert!(u.push(&[0.005; 1600], true));
-        for _ in 0..8 {
+        for _ in 0..6 {
             u.push(&[0.; 1600], false);
         }
         assert!(!u.complete);
@@ -958,15 +960,26 @@ mod tests {
         assert!(u.complete);
     }
     #[test]
-    fn fluent_steering_finishes_in_three_quiet_packets() {
+    fn short_lead_in_survives_eight_tenths_of_a_second() {
+        let mut u = Utterance::default();
+        for _ in 0..4 {
+            u.push(&[0.2; 1600], true);
+        }
+        for _ in 0..8 {
+            u.push(&[0.; 1600], false);
+        }
+        assert!(!u.complete);
+        u.push(&[0.2; 1600], true);
+        assert!(u.paused);
+    }
+    #[test]
+    fn fluent_steering_finishes_in_two_quiet_packets() {
         let mut u = Utterance::default();
         for _ in 0..13 {
             u.push(&[0.2; 1600], true);
         }
-        for _ in 0..2 {
-            u.push(&[0.; 1600], false);
-            assert!(!u.complete);
-        }
+        u.push(&[0.; 1600], false);
+        assert!(!u.complete);
         u.push(&[0.; 1600], false);
         assert!(u.complete);
     }

@@ -106,8 +106,8 @@ export async function interruptStart(session, onDetect, checked, prime) {
     // WebKit may supply zero-filled buffers during a Mac device switch.
     // Discard pre-roll locally until playback begins, even on timeout.
     // If speech was already present during warm-up, wait for a fresh
-    // onset. Preserve only levels, never the pre-playback samples. Six
-    // quiet 100 ms blocks avoid rearming between words in the background.
+    // onset. Preserve only levels, never the pre-playback samples. Eight
+    // quiet 80 ms blocks avoid rearming between words in the background.
     if (state.prime || state.quietNeeded) {
       let power = 0;
       for (const sample of data) power += sample * sample;
@@ -116,7 +116,7 @@ export async function interruptStart(session, onDetect, checked, prime) {
         state.flowing ||= !navigator.userAgent?.includes('Macintosh') || rms > 0;
         state.peak = Math.max(state.peak || 0, rms);
       }
-      if (rms > .02 || (state.quietNeeded && rms > .006)) state.quietNeeded = 6;
+      if (rms > .02 || (state.quietNeeded && rms > .006)) state.quietNeeded = 8;
       else if (state.quietNeeded) state.quietNeeded--;
       if (state.prime) return;
       // A much louder new voice can cut in over steady background sound.
@@ -124,7 +124,7 @@ export async function interruptStart(session, onDetect, checked, prime) {
       if (rms > state.peak * 3) state.quietNeeded = 0;
       if (state.quietNeeded) data.fill(0);
     }
-    if (pending.length >= 3) {
+    if (pending.length >= 4) {
       pending.length = 0;
       void teardown(state);
       return;

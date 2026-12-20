@@ -61,7 +61,7 @@
   Context.prototype.audioWorklet={addModule:async()=>{record('worklet');if(location.hash==='#interrupt-start-failure')throw Error('Worklet unavailable');}};
   Context.prototype.createMediaStreamSource=function(){return new Node();};
   Context.prototype.close=async function(){this.state='closed';record('context-closed');};
-  window.AudioWorkletNode=class extends Node{constructor(){super();this.port={onmessage:null};this.iv=setInterval(()=>{if(this.port.onmessage)this.port.onmessage({data:new Float32Array(1600)});},100);}disconnect(){clearInterval(this.iv);}};
+  window.AudioWorkletNode=class extends Node{constructor(){super();this.port={onmessage:null};this.iv=setInterval(()=>{if(this.port.onmessage)this.port.onmessage({data:new Float32Array(1280)});},80);}disconnect(){clearInterval(this.iv);}};
   // Valid silent WAV, decoded through the normal UI path but played only by Audio above.
   const wav=new Uint8Array(46),v=new DataView(wav.buffer),put=(n,s)=>[...s].forEach((c,i)=>wav[n+i]=c.charCodeAt(0));
   put(0,'RIFF');v.setUint32(4,38,true);put(8,'WAVEfmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);v.setUint32(24,16000,true);v.setUint32(28,32000,true);v.setUint16(32,2,true);v.setUint16(34,16,true);put(36,'data');v.setUint32(40,2,true);

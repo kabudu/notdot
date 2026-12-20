@@ -32,6 +32,7 @@ pub struct ProfileContext {
     pub settings_consent: SyncMutex<notdot_core::voice_settings::Consent>,
     /// In-memory companion association; durable member metadata belongs to Roster.
     pub thread_id: Mutex<Option<String>>,
+    pub foreground: tokio::sync::Notify,
     pub turn_lock: Mutex<()>,
 }
 
@@ -82,6 +83,7 @@ impl ProfileContext {
             session_consent: Default::default(),
             settings_consent: Default::default(),
             thread_id: Mutex::new(thread),
+            foreground: tokio::sync::Notify::new(),
             turn_lock: Mutex::new(()),
         })
     }

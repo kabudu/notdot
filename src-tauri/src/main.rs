@@ -7,6 +7,7 @@ mod codex_voice;
 mod credentials;
 mod diagnostics;
 mod file_dialog;
+mod idle_summary;
 mod initiative;
 mod interrupt;
 mod learning;
@@ -291,6 +292,7 @@ fn codex_timing_is_per_turn_and_excludes_content() {
 }
 #[derive(Default)]
 struct VisualLog {
+    idle_since: Option<std::time::Instant>,
     #[cfg(debug_assertions)]
     codex: std::collections::VecDeque<Value>,
     #[cfg(debug_assertions)]
@@ -370,6 +372,10 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         log.peak_speaking_rms = log.peak_speaking_rms.max(peak);
     }
     if changed {
+        log.idle_since = (mode == "idle").then(std::time::Instant::now);
+        if mode == "listening" {
+            state.context().foreground.notify_waiters();
+        }
         let limit = if cfg!(debug_assertions) { 128 } else { 16 };
         if log.transitions.len() >= limit {
             log.transitions.pop_front();
@@ -409,7 +415,14 @@ fn is_qa(app: &tauri::AppHandle) -> bool {
 }
 fn app_data_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, std::io::Error> {
     #[cfg(debug_assertions)]
-    if is_qa(app)
+    if let Some(dir) = qa_data_override(&app.config().identifier)? {
+        return Ok(dir);
+    }
+    app.path().app_data_dir().map_err(std::io::Error::other)
+}
+#[cfg(debug_assertions)]
+fn qa_data_override(identifier: &str) -> std::io::Result<Option<PathBuf>> {
+    if qa_identifier(identifier)
         && let Some(value) = std::env::var_os("NOTDOT_QA_DATA_DIR")
     {
         let dir = std::path::PathBuf::from(value);
@@ -419,9 +432,9 @@ fn app_data_directory(app: &tauri::AppHandle) -> Result<std::path::PathBuf, std:
                 "NOTDOT_QA_DATA_DIR must be an existing absolute directory",
             ));
         }
-        return dir.canonicalize();
+        return dir.canonicalize().map(Some);
     }
-    app.path().app_data_dir().map_err(std::io::Error::other)
+    Ok(None)
 }
 fn isolated_stt_vault() -> bool {
     qa_identifier(&app_context().config().identifier)
@@ -1390,8 +1403,17 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
     tauri::async_runtime::spawn(async move {
         #[cfg(debug_assertions)]
         let mut timing = CodexTiming::default();
+        let mut summary = idle_summary::Schedule::default();
         loop {
-            match events.recv().await {
+            let next = tokio::select! {
+                biased;
+                next=events.recv()=>next,
+                _=summary.wait()=>{
+                    summary.run(&target,&event_context,&identity,generation,&tid,&mut events).await;
+                    continue;
+                }
+            };
+            match next {
                 Ok(event) => {
                     if target.generation.load(Ordering::SeqCst) != generation
                         || target.context().id != event_context.id
@@ -1405,6 +1427,9 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
                         continue;
                     }
                     let mut s = target.snapshot.lock().await;
+                    if event["params"]["threadId"].as_str() == Some(tid.as_str()) {
+                        summary.event(&event);
+                    }
                     let had_opening = s.speech.opening_ready();
                     s.speech.event(&event);
                     #[cfg(debug_assertions)]
@@ -1617,6 +1642,7 @@ async fn send_message(
     if reconnect && !stale_answer && !correction {
         connect(state.inner().clone(), false).await?;
     }
+    context.foreground.notify_waiters();
     let _profile_turn = context.turn_lock.lock().await;
     let request_id = request_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
     notdot_core::request_cancel::Requests::validate(&request_id)?;

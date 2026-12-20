@@ -49,13 +49,13 @@ function fixture() {
   const started = f.box.interruptStart('speech', () => { detections++; }); await flush();
   const stream = f.stream(); f.requests[0].resolve(stream); await started;
   f.box.invokeResult = true;
-  f.nodes[0].port.onmessage({ data: new Float32Array(1600) }); await flush();
+  f.nodes[0].port.onmessage({ data: new Float32Array(1280) }); await flush();
   assert.equal(detections, 1);
   assert.equal(stream.track.stopped, false, 'speech onset keeps the same capture for the first word');
-  f.nodes[0].port.onmessage({ data: new Float32Array(1600) }); await flush();
+  f.nodes[0].port.onmessage({ data: new Float32Array(1280) }); await flush();
   assert.equal(detections, 1, 'no repeated hold from continued speech');
   f.box.invokeResult = 'complete';
-  f.nodes[0].port.onmessage({ data: new Float32Array(1600) }); await flush();
+  f.nodes[0].port.onmessage({ data: new Float32Array(1280) }); await flush();
   assert.equal(stream.track.stopped, true, 'endpoint releases the microphone before waiting for recognition');
 }
 {
@@ -77,14 +77,14 @@ function fixture() {
   await f.box.interruptStart('first', () => { detected++; }, checked, true);
   assert.equal(f.requests.length, 1, 'no second device open between probe and reply');
   assert.equal(f.box.interruptPriming(), true);
-  f.nodes[0].port.onmessage({ data: new Float32Array(1600) });
+  f.nodes[0].port.onmessage({ data: new Float32Array(1280) });
   assert.equal(f.box.interruptPriming(), true, 'zero-filled startup block does not mean Mac input is flowing');
-  f.nodes[0].port.onmessage({ data: new Float32Array(1600).fill(.001) });
+  f.nodes[0].port.onmessage({ data: new Float32Array(1280).fill(.001) });
   assert.equal(f.box.interruptPriming(), false);
   f.box.interruptArm();
   await flush();
   assert.equal(detected, 0, 'warm-up audio cannot interrupt before playback');
-  f.nodes[0].port.onmessage({data:new Float32Array(1600)}); await flush();
+  f.nodes[0].port.onmessage({data:new Float32Array(1280)}); await flush();
   assert.equal(detected, 1, 'next block can interrupt');
   const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
   assert.equal(stream.track.stopped, true);
@@ -112,7 +112,7 @@ function fixture() {
   f.box.window.__TAURI__.core.invoke = async (_,args) => args.samples.some(x => x !== 0);
   await f.box.interruptStart('background', () => { detected++; }, stream, true);
   const packet = async level => {
-    f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(level)});
+    f.nodes[0].port.onmessage({data:new Float32Array(1280).fill(level)});
     await flush();
   };
   await packet(.08);
@@ -123,7 +123,7 @@ function fixture() {
   for (let n=0;n<4;n++) await packet(.001);
   await packet(.08);
   assert.equal(detected, 0, 'a pause between words is not a fresh interruption');
-  for (let n=0;n<6;n++) await packet(0);
+  for (let n=0;n<8;n++) await packet(0);
   await packet(.02);
   assert.equal(detected, 1, 'new speech after quiet is still heard');
   const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
@@ -133,9 +133,9 @@ function fixture() {
   let detected = 0;
   f.box.window.__TAURI__.core.invoke = async (_,args) => args.samples.some(x => x !== 0);
   await f.box.interruptStart('louder', () => { detected++; }, f.stream(), true);
-  f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(.03)});
+  f.nodes[0].port.onmessage({data:new Float32Array(1280).fill(.03)});
   f.box.interruptArm();
-  f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(.12)});
+  f.nodes[0].port.onmessage({data:new Float32Array(1280).fill(.12)});
   await flush();
   assert.equal(detected, 1, 'a louder new voice can cut in without waiting for quiet');
   const stop = f.box.interruptStop(); f.contexts[0].closed.resolve(); await stop;
@@ -148,7 +148,7 @@ function fixture() {
   };
   await f.box.interruptStart('delay', () => {}, f.stream(), false);
   for (const level of [1,2,3,4])
-    f.nodes[0].port.onmessage({data:new Float32Array(1600).fill(level)});
+    f.nodes[0].port.onmessage({data:new Float32Array(1280).fill(level)});
   assert.deepEqual(seen,[1]);
   pending.resolve(false); await flush();
   assert.deepEqual(seen,[1,2,3,4], 'a slow call must not swallow part of a word');
@@ -159,7 +159,7 @@ function fixture() {
   let hits=0;
   f.box.window.__TAURI__.core.invoke = () => pending.promise;
   await f.box.interruptStart('overflow', () => hits++, stream, false);
-  for (let i=0;i<5;i++) f.nodes[0].port.onmessage({data:new Float32Array(1600)});
+  for (let i=0;i<6;i++) f.nodes[0].port.onmessage({data:new Float32Array(1280)});
   assert.equal(stream.track.stopped,true);
   pending.resolve(true); f.contexts[0].closed.resolve(); await flush();
   assert.equal(hits,0,'a stale packet must never trigger an interruption');
@@ -173,13 +173,13 @@ function level(rate, hz) {
   vm.runInNewContext(worklet, {sampleRate:rate,AudioWorkletProcessor:class {},
     registerProcessor:(_,cls)=>{ Processor=cls; }});
   const node=new Processor();
-  node.port={postMessage:chunk=>output.push(...chunk)};
-  for (let start=0;start<rate;start+=128) {
-    const block=Float32Array.from({length:Math.min(rate-start,128)},
+  node.port={postMessage:chunk=>{assert.equal(chunk.length,1280);output.push(...chunk);}};
+  for (let start=0;start<2*rate;start+=128) {
+    const block=Float32Array.from({length:Math.min(2*rate-start,128)},
       (_,i)=>Math.sin(2*Math.PI*hz*(start+i)/rate));
     node.process([[block]]);
   }
-  assert.equal(output.length,16000);
+  assert.equal(output.length,32000);
   return Math.sqrt(output.slice(100).reduce((sum,v)=>sum+v*v,0)/(output.length-100));
 }
 for (const rate of [44100,48000]) {

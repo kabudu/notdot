@@ -1,5 +1,5 @@
 // Downmix and resample echo-cancelled microphone audio to 16 kHz mono in
-// 100 ms chunks for notdot's local speech detector. Nothing is stored.
+// 80 ms chunks for notdot's local speech detector. Nothing is stored.
 class Interrupt16k extends AudioWorkletProcessor {
   constructor() {
     super();
@@ -22,7 +22,7 @@ class Interrupt16k extends AudioWorkletProcessor {
       }
       for (let i = 0; i < 31; i++) this.taps[i] /= sum;
     }
-    this.chunk = new Float32Array(1600);
+    this.chunk = new Float32Array(1280);
     this.filled = 0;
   }
   process(inputs) {
@@ -44,7 +44,7 @@ class Interrupt16k extends AudioWorkletProcessor {
         this.position += this.step;
         if (this.filled === this.chunk.length) {
           this.port.postMessage(this.chunk, [this.chunk.buffer]);
-          this.chunk = new Float32Array(1600);
+          this.chunk = new Float32Array(1280);
           this.filled = 0;
         }
       }
