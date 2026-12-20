@@ -225,8 +225,74 @@ fn qa_timing_history_keeps_only_the_last_sixteen_turns() {
     assert_eq!(history[0], 48);
     assert_eq!(history[15], 63);
 }
+#[cfg(debug_assertions)]
+#[derive(Default)]
+struct CodexTiming {
+    turn: String,
+    start: Option<std::time::Instant>,
+    first: Option<u128>,
+    opening: Option<u128>,
+    usage: Option<(u64, u64)>,
+}
+#[cfg(debug_assertions)]
+impl CodexTiming {
+    fn observe(&mut self, event: &Value, has_text: bool, ready: bool) -> Option<Value> {
+        let p = &event["params"];
+        let method = event["method"].as_str()?;
+        if method == "turn/started" {
+            *self = Self {
+                turn: p["turn"]["id"].as_str()?.into(),
+                start: Some(std::time::Instant::now()),
+                ..Self::default()
+            };
+            return None;
+        }
+        let ms = self.start?.elapsed().as_millis();
+        if has_text {
+            self.first.get_or_insert(ms);
+        }
+        if ready {
+            self.opening.get_or_insert(ms);
+        }
+        if method == "thread/tokenUsage/updated" && p["turnId"] == self.turn {
+            let last = &p["tokenUsage"]["last"];
+            self.usage = Some((
+                last["inputTokens"].as_u64()?,
+                last["cachedInputTokens"].as_u64()?,
+            ));
+        }
+        if method != "turn/completed" || p["turn"]["id"] != self.turn {
+            return None;
+        }
+        self.start = None;
+        Some(
+            json!({"input_tokens":self.usage.map(|v|v.0),"cached_tokens":self.usage.map(|v|v.1),"first_text_ms":self.first,"opening_ms":self.opening,"total_ms":ms,"completed":p["turn"]["status"]=="completed"}),
+        )
+    }
+}
+#[cfg(all(test, debug_assertions))]
+#[test]
+fn codex_timing_is_per_turn_and_excludes_content() {
+    let mut clock = CodexTiming::default();
+    for id in ["private", "second"] {
+        clock.observe(
+            &json!({"method":"turn/started","params":{"turn":{"id":id}}}),
+            false,
+            false,
+        );
+        clock.observe(&json!({"method":"thread/tokenUsage/updated","params":{"turnId":"private","tokenUsage":{"last":{"inputTokens":500,"cachedInputTokens":450}}}}),true,false);
+        let report=clock.observe(&json!({"method":"turn/completed","params":{"turn":{"id":id,"status":"completed"}}}),true,true).unwrap();
+        assert_eq!(
+            report["input_tokens"].as_u64(),
+            (id == "private").then_some(500)
+        );
+        assert!(!report.to_string().contains(id));
+    }
+}
 #[derive(Default)]
 struct VisualLog {
+    #[cfg(debug_assertions)]
+    codex: std::collections::VecDeque<Value>,
     #[cfg(debug_assertions)]
     interruptions: std::collections::VecDeque<Value>,
     current: Value,
@@ -315,7 +381,14 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
     if !cfg!(debug_assertions) {
         return Ok(());
     }
-    let data=serde_json::to_vec_pretty(&json!({"current":log.current,"transitions":log.transitions,"peak_speaking_rms":log.peak_speaking_rms})).map_err(|e|e.to_string())?;
+    let report = json!({"current":log.current,"transitions":log.transitions,"peak_speaking_rms":log.peak_speaking_rms});
+    #[cfg(debug_assertions)]
+    let report = {
+        let mut data = report;
+        data["codex"] = json!(log.codex);
+        data
+    };
+    let data = serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?;
     let path = state.path.with_file_name("visual-status.json");
     tokio::task::spawn_blocking(move || {
         file_dialog::write_atomic(&path, &data).map_err(String::from)
@@ -1315,6 +1388,8 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
     let target = state.clone();
     let event_context = context.clone();
     tauri::async_runtime::spawn(async move {
+        #[cfg(debug_assertions)]
+        let mut timing = CodexTiming::default();
         loop {
             match events.recv().await {
                 Ok(event) => {
@@ -1332,6 +1407,16 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
                     let mut s = target.snapshot.lock().await;
                     let had_opening = s.speech.opening_ready();
                     s.speech.event(&event);
+                    #[cfg(debug_assertions)]
+                    if event["params"]["threadId"].as_str() == Some(tid.as_str())
+                        && let Some(report) = timing.observe(
+                            &event,
+                            !s.speech.text.is_empty(),
+                            s.speech.opening_ready(),
+                        )
+                    {
+                        remember_timing(&mut target.visual.lock().await.codex, report);
+                    }
                     if !had_opening && s.speech.opening_ready() {
                         target.opening_ready.notify_one();
                     }
