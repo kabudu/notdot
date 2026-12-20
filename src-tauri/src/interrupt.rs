@@ -184,7 +184,15 @@ impl Interrupt {
     /// Revoke listening, a pending detection and a pending capture (settings,
     /// mute, stop, update install, person change).
     pub fn end(&self) {
+        self.end_matching(None);
+    }
+
+    // Detection runs off-thread. A late packet must never revoke a newer turn.
+    fn end_matching(&self, session: Option<&str>) {
         if let Ok(mut i) = self.inner.lock() {
+            if session.is_some_and(|id| i.session.as_ref().is_none_or(|s| s.id != id)) {
+                return;
+            }
             i.session = None;
             i.triggered = None;
             i.capture = None;
@@ -485,7 +493,7 @@ pub async fn interrupt_audio(
         return Err("Invalid audio".into());
     }
     if let Some(why) = refusal(&state).await {
-        state.interrupt.end();
+        state.interrupt.end_matching(Some(&session));
         return Err(why.into());
     }
     let current = current_owner(&state).await.ok();
@@ -530,7 +538,7 @@ pub async fn interrupt_audio(
     let _ = guarded; // Compatibility with older webviews; no wake-name guard.
     // Revalidate after detection work: the same reply must still be playing.
     if current_owner(&state).await.ok().as_ref() != Some(&owner) {
-        state.interrupt.end();
+        state.interrupt.end_matching(Some(&session));
         return Ok(serde_json::json!(false));
     }
     let mut i = state
@@ -562,6 +570,40 @@ pub async fn interrupt_audio(
         serde_json::json!(onset)
     })
 }
+// Flux can hear a short "stop" as "start". Only a second, independent
+// local reading may turn that ambiguous word into a playback stop. Never
+// turn local text into a request, approval or change of speaker.
+fn check_short_stop(models: &std::path::Path, samples: &[f32]) -> Option<bool> {
+    use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+    whisper_rs::install_logging_hooks();
+    let mut config = WhisperContextParameters::default();
+    config.use_gpu(false);
+    let context =
+        WhisperContext::new_with_params(models.join("ggml-tiny.en-q5_1.bin"), config).ok()?;
+    let mut decoder = context.create_state().ok()?;
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+    params.set_n_threads(3);
+    params.set_temperature_inc(0.);
+    params.set_language(Some("en"));
+    params.set_no_context(true);
+    params.set_print_progress(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    params.set_print_special(false);
+    decoder.full(params, samples).ok()?;
+    let mut segments = decoder.as_iter();
+    let segment = segments.next()?;
+    Some(
+        segments.next().is_none()
+            && segment.no_speech_probability() <= 0.6
+            && words(segment.to_str().ok()?) == ["stop"],
+    )
+}
+
+fn ambiguous_start(text: &str, samples: usize) -> bool {
+    (4_000..=40_000).contains(&samples) && words(text) == ["start"]
+}
+
 /// Collect the same echo-cancelled stream that detected speech. No microphone
 /// handoff, lost first word, temporary WAV or second transcription request.
 #[tauri::command]
@@ -657,6 +699,8 @@ pub async fn interrupt_collect(
     } else {
         None
     };
+    #[cfg(debug_assertions)]
+    let audio_ms = audio.len() / 16;
     let completion = if let Some(result) = early_completion {
         result
     } else {
@@ -666,6 +710,8 @@ pub async fn interrupt_collect(
     };
     #[cfg(debug_assertions)]
     let finalisation_ms = capture_end.0.elapsed().as_millis();
+    #[cfg(debug_assertions)]
+    let error_kind = completion.result.as_ref().err().map(|error| error.kind);
     let heard = match completion.result {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))
@@ -680,6 +726,37 @@ pub async fn interrupt_collect(
         }
         other => other,
     };
+    #[cfg(debug_assertions)]
+    let mut local_check = None;
+    let heard = match heard {
+        Ok(ref text) | Err(crate::Heard::Uncertain(ref text))
+            if provider == "deepgram" && ambiguous_start(text, audio.len()) =>
+        {
+            let models = state.interrupt.models.clone();
+            let check = tokio::time::timeout(
+                Duration::from_millis(1500),
+                tokio::task::spawn_blocking(move || check_short_stop(&models, &audio)),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten();
+            #[cfg(debug_assertions)]
+            {
+                local_check = Some(match check {
+                    Some(true) => "confirmed_stop",
+                    Some(false) => "not_stop",
+                    None => "unavailable",
+                });
+            }
+            if check == Some(true) {
+                Ok("stop".to_owned())
+            } else {
+                heard
+            }
+        }
+        _ => heard,
+    };
     let result = crate::interrupt_result(&state, &token, heard, continuity).await;
     #[cfg(debug_assertions)]
     if crate::is_qa(&_app)
@@ -693,6 +770,12 @@ pub async fn interrupt_collect(
             "stream": completion.stats,
             "success": matches!(outcome,"request"|"stop"),
             "outcome": outcome,
+            "reason": result["reason"],
+            "error_kind":error_kind,
+            "audio_ms": audio_ms,
+            "stop_check": local_check,
+            "decision_ms": capture_end.0.elapsed().as_millis(),
+            "provider": provider,
         });
         // Keep the latest report for existing readers and retain a short
         // in-session history. Never persist the result body or transcript.
@@ -714,11 +797,42 @@ pub fn interrupt_end(state: State<'_, std::sync::Arc<AppState>>) {
     state.interrupt.end();
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResumeReason {
+    Expired,
+    VoiceRefused,
+    RecognitionFailed,
+    OwnerChanged,
+    SpeakerMismatch,
+    Uncertain,
+    Empty,
+    Echo,
+    Continue,
+}
+impl ResumeReason {
+    pub fn response(self) -> serde_json::Value {
+        let line = match self {
+            Self::Expired => "That interruption expired.",
+            Self::VoiceRefused => "I didn't recognise that voice, so I'll carry on.",
+            Self::RecognitionFailed | Self::Uncertain => {
+                "I couldn't hear that clearly, so I'll carry on."
+            }
+            Self::OwnerChanged => "The reply changed, so I'll carry on.",
+            Self::SpeakerMismatch => "I heard more than one voice, so I'll carry on.",
+            Self::Empty => "I didn't hear a request, so I'll carry on.",
+            Self::Continue => "I’ll carry on.",
+            Self::Echo => "That sounded like my own voice, so I'll carry on.",
+        };
+        serde_json::json!({"interrupt":"resume", "reason":self, "line":line})
+    }
+}
+
 /// What an interruption's recognised request means.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// Keep the original reply: silence, notdot's own words, or a refusal.
-    Resume(&'static str),
+    Resume(ResumeReason),
     /// Stop speaking and wait.
     Stop,
     /// A new request or correction.
@@ -735,9 +849,7 @@ fn words(text: &str) -> Vec<String> {
 }
 pub fn checked_request(text: &str, reply: &str, name: &str, uncertain: bool) -> Outcome {
     match classify(text, reply, name) {
-        Outcome::Request(_) if uncertain => {
-            Outcome::Resume("I couldn’t hear that clearly, so I’ll carry on.")
-        }
+        Outcome::Request(_) if uncertain => Outcome::Resume(ResumeReason::Uncertain),
         outcome => outcome,
     }
 }
@@ -772,13 +884,36 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
         heard.drain(..name.len());
     }
     if heard.is_empty() {
-        return Outcome::Resume("I didn't hear a request, so I'll carry on.");
+        return Outcome::Resume(ResumeReason::Empty);
+    }
+    // A repeated Stop can arrive in one final transcript. Never act on
+    // partial text or match arbitrary requests that merely mention stop.
+    if heard.iter().all(|word| word == "stop") {
+        return Outcome::Stop;
     }
     let joined = heard.join(" ");
+    // A negated command is not a replacement request either. Forwarding
+    // it would still cancel the reply the listener wanted to keep.
     if matches!(
         joined.as_str(),
-        "stop"
-            | "stop talking"
+        "do not stop"
+            | "don't stop"
+            | "dont stop"
+            | "please don't stop"
+            | "please do not stop"
+            | "don't stop talking"
+            | "do not stop talking"
+    ) {
+        return Outcome::Resume(ResumeReason::Continue);
+    }
+    if matches!(
+        joined.as_str(),
+        "stop talking"
+            | "stop now"
+            | "please stop talking"
+            | "stop talking please"
+            | "stop speaking"
+            | "please stop speaking"
             | "stop it"
             | "that's enough"
             | "that's all"
@@ -800,6 +935,22 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
     // numeric fragments too, without swallowing a single-word correction
     // like a place name. A steering prefix remains part of the request.
     let mut reply = words(reply);
+    // Echo cancellation may leave a few words from the playing sentence
+    // immediately before the command. Require an exact multiword match.
+    if let [prefix @ .., last] = heard.as_slice()
+        && last == "stop"
+        && (2..=6).contains(&prefix.len())
+        && !reply.iter().any(|w| w == "stop")
+        && !prefix.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "not" | "never" | "don't" | "dont" | "cannot" | "can't"
+            )
+        })
+        && reply.windows(prefix.len()).any(|part| part == prefix)
+    {
+        return Outcome::Stop;
+    }
     for token in heard.iter_mut().chain(reply.iter_mut()) {
         if let Some(n) = [
             "zero",
@@ -837,7 +988,7 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
             .windows(required)
             .any(|fragment| reply.windows(required).any(|part| part == fragment))
         {
-            return Outcome::Resume("That sounded like my own voice, so I'll carry on.");
+            return Outcome::Resume(ResumeReason::Echo);
         }
     }
     Outcome::Request(transcript.trim().to_owned())
@@ -1011,16 +1162,113 @@ mod tests {
 
     use super::*;
     #[test]
+    fn a_stale_detector_cannot_cancel_a_newer_capture() {
+        let listener = Interrupt::new(PathBuf::new());
+        let owner = Owner {
+            profile: notdot_core::profiles::ProfileId::random(),
+            epoch: 1,
+            turn: "next".into(),
+        };
+        listener.inner.lock().unwrap().session = Some(Session {
+            id: "next".into(),
+            owner: owner.clone(),
+            last_audio: Instant::now(),
+            priming: false,
+            utterance: Utterance::default(),
+        });
+        listener.inner.lock().unwrap().capture = Some(("capture".into(), owner.clone()));
+        listener.end_matching(Some("old"));
+        assert_eq!(listener.capture_owner("capture"), Some(owner));
+        listener.end_matching(Some("next"));
+        assert_eq!(listener.capture_owner("capture"), None);
+    }
+
+    #[test]
+    fn local_check_only_handles_an_isolated_short_command() {
+        assert!(ambiguous_start("Start.", 16000));
+        for s in [
+            "Stop",
+            "Start over",
+            "Don't start",
+            "Actually, start the timer",
+        ] {
+            assert!(!ambiguous_start(s, 16000));
+        }
+        assert!(!ambiguous_start("start", 48000));
+    }
+
+    #[test]
+    #[ignore = "local synthetic command corpus"]
+    fn local_stop_replay() {
+        let base = PathBuf::from(std::env::var_os("STOP_AUDIO").unwrap());
+        let models = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("resources/wake");
+        for i in 0..4 {
+            for (name, expected) in [("pad", true), ("start", false)] {
+                let mut reader =
+                    hound::WavReader::open(base.join(format!("{name}{i}.wav"))).unwrap();
+                let audio = reader
+                    .samples::<i16>()
+                    .map(|s| f32::from(s.unwrap()) / 32768.)
+                    .collect::<Vec<_>>();
+                let started = Instant::now();
+                let verdict = check_short_stop(&models, &audio);
+                println!("{name}{i} {verdict:?} {:?}", started.elapsed());
+                assert_eq!(verdict, Some(expected));
+            }
+        }
+    }
+
+    #[test]
+    fn stop_recovers_repetitions_and_short_playback_bleed() {
+        let reply = "Bees use sight and smell to find flowers. They follow colour.";
+        for command in [
+            "Stop, stop!",
+            "stop now",
+            "Please stop talking",
+            "to find flowers. Stop!",
+            "Sight and smell stop",
+        ] {
+            assert_eq!(checked_request(command, reply, "Ava", true), Outcome::Stop);
+        }
+        for command in [
+            "Don't stop",
+            "bus stop",
+            "when will they stop",
+            "stop and tell me why",
+            "flowers stop",
+        ] {
+            assert_ne!(classify(command, reply, "Ava"), Outcome::Stop);
+        }
+        for command in ["Do not stop.", "Don't stop", "Please do not stop"] {
+            assert_eq!(
+                classify(command, reply, "Ava"),
+                Outcome::Resume(ResumeReason::Continue)
+            );
+        }
+        for echo in ["At the bus stop", "Please do not stop", "They never stop"] {
+            assert_eq!(
+                classify(echo, echo, "Ava"),
+                Outcome::Resume(ResumeReason::Echo)
+            );
+        }
+        assert_eq!(ResumeReason::Expired.response()["reason"], "expired");
+        assert_eq!(
+            ResumeReason::OwnerChanged.response()["reason"],
+            "owner_changed"
+        );
+    }
+
+    #[test]
     fn interruptions_are_classified_without_guessing() {
         let reply =
             "The forecast for Leeds is mild with light rain this afternoon, then clearer skies.";
         assert_eq!(
             classify("", reply, "Ava"),
-            Outcome::Resume("I didn't hear a request, so I'll carry on.")
+            Outcome::Resume(ResumeReason::Empty)
         );
         assert_eq!(
             classify("Hey Ava", reply, "Ava"),
-            Outcome::Resume("I didn't hear a request, so I'll carry on.")
+            Outcome::Resume(ResumeReason::Empty)
         );
         assert_eq!(classify("Hey Ava, stop.", reply, "Ava"), Outcome::Stop);
         assert_eq!(classify("stop talking", reply, "Ava"), Outcome::Stop);

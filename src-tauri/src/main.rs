@@ -11,6 +11,8 @@ mod idle_summary;
 mod initiative;
 mod interrupt;
 mod learning;
+#[cfg(debug_assertions)]
+mod local_voice;
 mod memory_confirmation;
 mod notes;
 mod onboarding;
@@ -677,21 +679,21 @@ async fn interrupt_result(
     heard: Result<String, Heard>,
     continuity: Option<(u32, zeroize::Zeroizing<Vec<u8>>)>,
 ) -> Value {
+    use interrupt::ResumeReason;
     let Some(owner) = state.interrupt.finish_capture(token) else {
-        return json!({"interrupt": "resume", "line": "That interruption expired."});
+        return ResumeReason::Expired.response();
     };
-    let resume = |line: &str| json!({"interrupt": "resume", "line": line});
     let uncertain = matches!(heard, Err(Heard::Uncertain(_)));
     let text = match heard {
         Ok(text) | Err(Heard::Uncertain(text)) => text,
         Err(Heard::Refused(_)) => {
-            return resume("I didn't recognise that voice, so I'll carry on.");
+            return ResumeReason::VoiceRefused.response();
         }
-        Err(Heard::Failed(_)) => return resume("I couldn't hear that clearly, so I'll carry on."),
+        Err(Heard::Failed(_)) => return ResumeReason::RecognitionFailed.response(),
     };
     // Admission already required the reply's owner; confirm nothing changed.
     if interrupt::current_owner(state).await.as_ref() != Ok(&owner) {
-        return resume("The reply changed, so I'll carry on.");
+        return ResumeReason::OwnerChanged.response();
     }
     if state.speakers.needs_identification()
         && let Some((rate, pcm)) = continuity
@@ -702,14 +704,14 @@ async fn interrupt_result(
             .await
             .is_err()
     {
-        return resume("I heard more than one voice, so I'll carry on.");
+        return ResumeReason::SpeakerMismatch.response();
     }
     let (reply, name) = {
         let s = state.snapshot.lock().await;
         (s.reply.clone(), s.settings.name.clone())
     };
     match interrupt::checked_request(&text, &reply, &name, uncertain) {
-        interrupt::Outcome::Resume(line) => resume(line),
+        interrupt::Outcome::Resume(reason) => reason.response(),
         interrupt::Outcome::Stop => json!({"interrupt": "stop"}),
         interrupt::Outcome::Request(text) => json!({"interrupt": "request", "text": text}),
     }
@@ -762,6 +764,20 @@ async fn recognise_capture(
     audio: Vec<u8>,
 ) -> Result<String, Heard> {
     match state.streaming.take(token, provider != "deepgram").await {
+        #[cfg(debug_assertions)]
+        Ok(Some(transcription::Transcript::Local(result, uncertain))) => {
+            return match result {
+                Ok(text) if uncertain => Err(Heard::Uncertain(text)),
+                Ok(text) => Ok(text),
+                Err(error) if error.kind == notdot_voice::VoiceErrorKind::NoSpeech => {
+                    Ok(String::new())
+                }
+                Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
+                    Err(Heard::Refused(error.to_string()))
+                }
+                Err(error) => Err(Heard::Failed(error.to_string())),
+            };
+        }
         Ok(Some(transcription::Transcript::Codex(result))) => {
             return match result {
                 Ok(text) => Ok(text),

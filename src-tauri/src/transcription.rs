@@ -44,16 +44,25 @@ pub enum Transcript {
     Service(String),
     Uncertain(String),
     Codex(Result<String, VoiceError>),
+    #[cfg(debug_assertions)]
+    Local(Result<String, VoiceError>, bool),
+}
+#[derive(PartialEq)]
+enum Route {
+    Service,
+    Codex,
+    #[cfg(debug_assertions)]
+    Local,
 }
 pub(crate) struct Completion {
-    codex: bool,
+    route: Route,
     pub(crate) result: Result<String, VoiceError>,
     pub(crate) stats: Option<StreamStats>,
 }
 impl Completion {
     fn failed(error: VoiceError) -> Self {
         Self {
-            codex: false,
+            route: Route::Service,
             result: Err(error),
             stats: None,
         }
@@ -156,7 +165,21 @@ impl Streaming {
             .capture_ended
             .map(|end| end.elapsed().as_millis() as u64);
         report.completed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        if result.codex {
+        #[cfg(debug_assertions)]
+        if result.route == Route::Local {
+            report.mode = if result.result.is_ok() {
+                "local_whisper"
+            } else {
+                "local_failed"
+            }
+            .into();
+            report.stats_available = result.stats.is_some();
+            report.uncertain = result.stats.is_some_and(|s| s.uncertain);
+            report.error_kind = result.result.as_ref().err().map(|e| e.kind);
+            crate::remember_timing(&mut *self.history.lock().await, serde_json::json!(&*report));
+            return Ok(Some(Transcript::Local(result.result, report.uncertain)));
+        }
+        if result.route == Route::Codex {
             report.mode = if result.result.is_ok() {
                 "codex_clip"
             } else {
@@ -435,6 +458,28 @@ async fn run(
         }
         snapshot.settings.codex_voice
     };
+    // Debug QA opt-in. Keep the exact same admission boundary as Codex
+    // dictation. Never pass approvals or interruptions to this experiment.
+    #[cfg(debug_assertions)]
+    if !use_codex
+        && let Some(path) = crate::local_voice::model()
+        && ordinary_owner_request(&state, &token, &identity).await
+    {
+        let mut voice = crate::local_voice::LocalVoice::new(path, rate);
+        let mut result = process_stream(&mut voice, rate, input, prelude, &valid).await;
+        let snapshot = state.snapshot.lock().await;
+        if !valid() || snapshot.settings.codex_voice || snapshot.settings.microphone_muted {
+            result = Err(VoiceError::new(
+                VoiceErrorKind::Refused,
+                "Voice access changed during transcription.",
+            ));
+        }
+        return Completion {
+            route: Route::Local,
+            result,
+            stats: Some(notdot_voice::realtime::StreamingTranscriber::stats(&voice)),
+        };
+    }
     if use_codex && ordinary_owner_request(&state, &token, &identity).await {
         match prepare_clip(
             crate::codex_voice::CodexVoice::open(rate),
@@ -459,7 +504,7 @@ async fn run(
                     "Codex couldn’t transcribe your last recording."
                 });
                 return Completion {
-                    codex: true,
+                    route: Route::Codex,
                     result,
                     stats: None,
                 };
@@ -527,7 +572,7 @@ async fn run_stream_with_prelude(
     let stats = Some(stream.stats());
     stream.close().await;
     Completion {
-        codex: false,
+        route: Route::Service,
         result,
         stats,
     }
@@ -949,7 +994,7 @@ mod tests {
         assert!(
             answer
                 .send(Completion {
-                    codex: false,
+                    route: Route::Service,
                     result: Ok("Allow this action".to_owned()),
                     stats: Some(StreamStats {
                         uncertain: true,
@@ -965,6 +1010,56 @@ mod tests {
         let report = serde_json::json!(&*manager.report.lock().await);
         assert_eq!(report["uncertain"], true);
         assert!(!report.to_string().contains("Allow this action"));
+    }
+
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn local_errors_never_retry_and_uncertain_text_stays_private() {
+        for failed in [true, false] {
+            let manager = Streaming::default();
+            let (answer, result) = oneshot::channel();
+            let (input, _) = mpsc::channel(1);
+            *manager.inner.lock().await = Some(Session {
+                input,
+                token: "local".into(),
+                started: Instant::now(),
+                cancelled: Arc::new(AtomicBool::new(false)),
+                result: Some(result),
+                task: tokio::spawn(async {}),
+            });
+            let result = if failed {
+                Err(VoiceError::new(VoiceErrorKind::Network, "private detail"))
+            } else {
+                Ok("private transcript".into())
+            };
+            assert!(
+                answer
+                    .send(Completion {
+                        route: Route::Local,
+                        result,
+                        stats: Some(StreamStats {
+                            uncertain: true,
+                            ..Default::default()
+                        })
+                    })
+                    .is_ok()
+            );
+            let Some(Transcript::Local(text, true)) = manager.take("local", true).await.unwrap()
+            else {
+                panic!("unexpected fallback")
+            };
+            assert_eq!(text.is_err(), failed);
+            let report = manager.report().await;
+            assert_eq!(
+                report["mode"],
+                if failed {
+                    "local_failed"
+                } else {
+                    "local_whisper"
+                }
+            );
+            assert!(!report.to_string().contains("private"));
+        }
     }
 
     #[tokio::test]
@@ -984,7 +1079,7 @@ mod tests {
             assert!(
                 answer
                     .send(Completion {
-                        codex: true,
+                        route: Route::Codex,
                         result: Err(VoiceError::new(
                             VoiceErrorKind::Network,
                             "failed after submission"
@@ -1050,7 +1145,11 @@ mod tests {
         .await
         .unwrap();
         let complete = worker.await.unwrap();
-        assert!(complete.codex, "unexpected fallback: {:?}", complete.result);
+        assert!(
+            complete.route == Route::Codex,
+            "unexpected fallback: {:?}",
+            complete.result
+        );
         assert!(state.snapshot.lock().await.codex_voice_status.is_some());
         let result = complete.result.unwrap();
         let normal = |s: &str| {

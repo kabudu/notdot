@@ -368,8 +368,11 @@ pub fn stop(view: &Shared) {
     spawn_local(stop_listening());
 }
 pub async fn stop_listening() {
-    let _ = JsFuture::from(interrupt_stop()).await;
+    // JS detaches the active stream synchronously. Revoke its native
+    // session before waiting for WebKit to finish closing the old context.
+    let closing = JsFuture::from(interrupt_stop());
     let _ = call("interrupt_end", json!({})).await;
+    let _ = closing.await;
 }
 
 /// Keep listening in step with playback and release abandoned holds.
@@ -469,6 +472,11 @@ fn hold(view: &Shared) {
             json!({"session":session,"token":token}),
         )
         .await;
+        // Escape or a new turn already released the previous stream.
+        // An old provider result must not stop the replacement microphone.
+        if target.borrow().interrupt_token.as_deref() != Some(token.as_str()) {
+            return;
+        }
         // Keep the same stream until the complete interruption has arrived.
         // Stop capture before any resumed or replacement reply can play.
         stop_listening().await;

@@ -4,11 +4,23 @@
 
 Silero detects speech locally in the echo-cancelled microphone stream. Once speech is confirmed, notdot pauses the reply and sends the half-second pre-roll and subsequent audio in 80 ms chunks over one recognition session. Incoming audio wakes the sender directly. Partial words never trigger actions. The final transcript still requires a valid session and speaker check.
 
-After at least a second of fluent speech, 400 ms of silence ends capture. A previous pause of 300 ms or more keeps the 600 ms threshold. Very short, uninterrupted bursts of up to 300 ms after onset get 900 ms of silence. Other short lead-ins under 800 ms get 1.2 seconds. A short burst alone cannot cancel a reply. The final transcript and speaker checks still decide what happens. Capture is bounded at 12 seconds. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Eleven lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
+After a second of fluent speech, 200 ms of quiet ends capture. Silero already includes a silence tail. A pause of 300 ms or more keeps at least 560 ms for the next pause. For a brief command with no earlier pause, up to 250 ms of detected speech gets 700 ms of quiet and up to 300 ms gets 900 ms. Other short lead-ins under 800 ms get 1.2 seconds. A short burst alone cannot cancel a reply. The final transcript and speaker checks still decide what happens. Capture is bounded at 12 seconds. Only the original reply owner is admitted, and cancellation revokes admission. No raw audio is stored on disk. Eleven lifecycle regression scenarios, native onset/buffer/owner tests and simulated production-WASM interruption checks cover software behaviour. They do not establish real-person overlapping speech reliability. External-person overlap and Windows/Linux webview capability checks remain pending.
 
-Before reducing microphone audio to 16 kHz, the worklet filters high frequencies that could be mistaken for speech. It queues up to three blocks if the computer is briefly busy. A sustained backlog ends capture to avoid acting on words with gaps. The local detector checks consecutive blocks against the recent background level before pausing a reply.
+Before reducing microphone audio to 16 kHz, the worklet filters high frequencies that could be mistaken for speech. It queues up to four blocks if the computer is briefly busy. A sustained backlog ends capture to avoid acting on words with gaps. The local detector checks consecutive blocks against the recent background level before pausing a reply.
 
 Mac QA saves the latest 16 completed recognition reports and 16 interruption outcomes in the current session, alongside up to 128 visual transitions. Match their timestamps to distinguish playback pausing, recognition finishing and a new reply starting. These reports contain no transcript or audio. The pause time cannot establish exactly when a person first spoke.
+
+### Checking short interruptions
+
+When Deepgram returns only “Start” for a short interruption, notdot checks the same audio in memory with its bundled English recogniser. Only an independent “Stop” can change the decision to stop playback. It cannot authorise a request. Speaker and turn checks still apply. Clear stops need no extra recognition. On a Mac with Daniel, Karen, Samantha and Moira installed, run `python3 scripts/test_stop_replay.py` for a silent synthetic check.
+
+The QA report records a reason for resuming, the service error category if present, the local check result and the time from capture ending to a decision. An expired capture can mean a later click cancelled it. Never count that as a confirmed spoken stop.
+
+### Comparing local recognition
+
+In a debug QA build, set `NOTDOT_QA_WHISPER_BASE_EN` to an absolute path to the original whisper.cpp `ggml-base.en.bin` file. The digest is pinned in the app. Turn experimental Codex dictation off. Use English and Deepgram for the comparison. Ordinary owner questions use the local model. The transcript still goes to Codex and the reply to the configured voice service. Interruptions, approvals and other speakers retain the configured recogniser. This is a developer experiment, not an offline mode.
+
+For a silent comparison, pass `--stt-evaluate` and a JSON array file with `path` and `expected` per synthetic clip. Use mono PCM16 WAV files. Set the local model variable for the offline run. Without it, the command uses the configured service and may incur charges. The evaluation output includes synthetic text. Keep personal recordings out of this test.
 
 ### Mac QA comparison
 
