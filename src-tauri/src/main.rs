@@ -161,6 +161,7 @@ struct AppState {
     requests: Mutex<notdot_core::request_cancel::Requests>,
     generation: AtomicU64,
     voice_http: reqwest::Client,
+    voice_connection: std::sync::Mutex<Option<std::time::Instant>>,
     voice_gate: tokio::sync::Semaphore,
     visual: Mutex<VisualLog>,
     waiting_for_desktop: AtomicBool,
@@ -1727,7 +1728,15 @@ async fn send_message(
         drop(outcomes);
         state.speakers.validate(&identity)?;
         if state.context().id != context.id {return Err("The active person changed".into());}
-        let selection=state.snapshot.lock().await.settings.selection();
+        let selection={
+            let snapshot=state.snapshot.lock().await;
+            if capture_token.is_some() && snapshot.settings.voice_provider=="elevenlabs"
+                && !snapshot.settings.voice_id.is_empty() && snapshot.voice_key_ready(&state.credentials)
+                && !snapshot.settings.microphone_muted {
+                prepare_voice_connection(&state);
+            }
+            snapshot.settings.selection()
+        };
         bridge.send_with_selection(&tid, &input, &selection).await
     }.await;
     match result {
@@ -2100,6 +2109,59 @@ fn encoded(clip: notdot_voice::AudioClip) -> EncodedAudio {
         mime: clip.mime,
     }
 }
+// Share the TLS connection with synthesis. No key, voice ID, text or audio
+// is sent by the preflight. A failed preflight must never delay the reply.
+fn prepare_voice_connection(state: &AppState) {
+    let Ok(mut last) = state.voice_connection.lock() else {
+        return;
+    };
+    if !reserve_preflight(&mut last, std::time::Instant::now()) {
+        return;
+    }
+    drop(last);
+    let http = state.voice_http.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = tokio::time::timeout(Duration::from_millis(1500), async {
+            if let Ok(mut response) = http
+                .request(
+                    reqwest::Method::OPTIONS,
+                    "https://api.elevenlabs.io/v1/text-to-speech",
+                )
+                .header("Origin", "tauri://localhost")
+                .header("Access-Control-Request-Method", "POST")
+                .send()
+                .await
+            {
+                let mut size = 0;
+                while let Ok(Some(chunk)) = response.chunk().await {
+                    size += chunk.len();
+                    if size > 4096 {
+                        break;
+                    }
+                }
+            }
+        })
+        .await;
+    });
+}
+
+fn reserve_preflight(last: &mut Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    if last.is_some_and(|then| now.saturating_duration_since(then) < Duration::from_secs(90)) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[test]
+fn speech_preflight_is_bounded_across_turns() {
+    let mut last = None;
+    let now = std::time::Instant::now();
+    assert!(reserve_preflight(&mut last, now));
+    assert!(!reserve_preflight(&mut last, now + Duration::from_secs(89)));
+    assert!(reserve_preflight(&mut last, now + Duration::from_secs(90)));
+}
+
 async fn backend(
     state: &AppState,
     provider: Option<String>,
@@ -2757,6 +2819,7 @@ fn main() {
                 send_gate: Mutex::new(()),
                 requests: Mutex::new(notdot_core::request_cancel::Requests::default()),
                 generation: AtomicU64::new(0),
+                voice_connection: Default::default(),
                 voice_http: notdot_voice::http_client().map_err(std::io::Error::other)?,
                 voice_gate: tokio::sync::Semaphore::new(4),
                 visual: Mutex::new(VisualLog::default()),
@@ -3031,6 +3094,7 @@ pub(crate) mod test_support {
             send_gate: Mutex::new(()),
             requests: Mutex::new(notdot_core::request_cancel::Requests::default()),
             generation: AtomicU64::new(0),
+            voice_connection: Default::default(),
             voice_http: reqwest::Client::new(),
             voice_gate: tokio::sync::Semaphore::new(1),
             visual: Mutex::new(VisualLog::default()),

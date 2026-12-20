@@ -141,8 +141,8 @@ impl Utterance {
                 LEAD_IN_ENDPOINT
             } else if self.voiced >= 16_000 && !self.paused {
                 // Silero already includes a silence tail. A fluent steering
-                // request can finish after four more 100 ms packets.
-                6_400
+                // request can finish after three more 100 ms packets.
+                4_800
             } else {
                 ENDPOINT
             };
@@ -958,12 +958,12 @@ mod tests {
         assert!(u.complete);
     }
     #[test]
-    fn fluent_steering_finishes_in_four_quiet_packets() {
+    fn fluent_steering_finishes_in_three_quiet_packets() {
         let mut u = Utterance::default();
         for _ in 0..13 {
             u.push(&[0.2; 1600], true);
         }
-        for _ in 0..3 {
+        for _ in 0..2 {
             u.push(&[0.; 1600], false);
             assert!(!u.complete);
         }
