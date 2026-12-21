@@ -80,3 +80,23 @@ Use the MLX setup above and an owner QA profile with English recognition, Codex 
 The Mac recognises speech locally. ChatGPT receives the transcript and relevant recalled memories when enabled. ElevenLabs receives reply text and uses separate voice credits. No hosted transcription retry is allowed. By default the direct conversation keeps a bounded set of recent turns in memory until sign-in ends. With saved history enabled, the admitted profile supplies recent exchanges and relevant excerpts from SQLite after sign-in. The registration and a hash of the account identifier stay in the private directory. The app does not save access or refresh tokens. Codex tools, other chats, trusted member sessions and automatic memory learning are outside this trial.
 
 For a silent inference smoke test, set `NOTDOT_QA_CONNECTED_PROBE=1` for the launch. This spends a small amount of plan usage on one arithmetic question after sign-in and discards the response. Check `direct_chatgpt`, `direct_ready` and `mlx_ready` in the QA voice stream status before speaking. Repeat with the Codex executable unavailable. Confirm a normal reply, a follow-up, a correction mid-reply and a spoken stop. Check each turn’s provider separately from startup readiness.
+
+### Silent local voice comparison on Apple Silicon
+
+This standalone probe uses the QA MLX recogniser, an already installed local Phi-4 Mini and macOS speech synthesis. It does not start notdot, change the selected model, read personal history or require a provider key. It exercises a small in-memory conversation, without agent tools or microphone input.
+
+Use the trusted MLX directory described above. Have Daniel and Samantha installed and Ollama running on loopback port 11434 with `phi4-mini:latest` already present and no models loaded. The probe will not fetch models. From the repository root, run the following in a shell with `NOTDOT_QA_MLX_DIR` set.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -f "$work/speech" && rmdir "$work"' EXIT
+  swiftc scripts/qa_local_speech.swift -o "$work/speech"
+  python3 -B scripts/probe_local_voice.py "$NOTDOT_QA_MLX_DIR" "$work/speech"
+)
+```
+
+Each input voice starts with a fresh conversation. Check the transcripts and expected answers for arithmetic, a follow-up, a correction and recall after changing topic. The probe renders the same reply twice in a seeded random order, comparing a fresh system command with a resident synthesiser. It checks for non-silent audio and comparable durations. No audio plays.
+
+Keep the initial MLX setup and first model load separate from warm turns. Times are milliseconds. `total_ms` sums recognition of an already captured clip, complete answer generation and resident synthesis. `first_ms` measures the first non-zero audio buffer from the worker. `fresh_ms` includes command launch and file handling. Neither path measures time to audible playback. Short synthetic turns cannot verify real interruption, wake behaviour or perceived voice quality.

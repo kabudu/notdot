@@ -27,8 +27,14 @@
    for(const input of section.querySelectorAll('input:not([hidden]),select,button:not([hidden])')){
     if(!shown(input)||input.disabled||input.type==='hidden'||input.tabIndex<0)continue;
     // WebKit applies focus scrolling on a display frame, including at page zoom.
-    input.focus();await sleep(40);const r=rect(input),content=rect($('settings-content'));
-    check((input.id||input.textContent.trim())+' keyboard scroll visibility',r.bottom>content.y&&r.y<content.bottom,{input:r,content});
+    input.focus();
+    let r,content;
+    const visible=()=>{
+     r=rect(input);content=rect($('settings-content'));
+     return document.activeElement===input&&r.y>=content.y-1&&r.bottom<=content.bottom+1;
+    };
+    for(let n=0;n<15&&!visible();n++)await sleep(16);
+    check((input.id||input.textContent.trim())+' keyboard scroll visibility',visible(),{input:r,content});
    }
   }
  }
