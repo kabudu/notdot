@@ -64,6 +64,9 @@ impl Credentials {
         provider: &str,
         interactive: bool,
     ) -> Result<String, String> {
+        if crate::local_mode() {
+            return Err("Local mode does not use saved keys.".into());
+        }
         let vault = self.clone();
         let provider = provider.to_string();
         tokio::task::spawn_blocking(move || {

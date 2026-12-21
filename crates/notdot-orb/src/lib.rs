@@ -1034,7 +1034,9 @@ fn render_intelligence_summary(view: &Shared) {
         .and_then(|m| m["displayName"].as_str())
         .unwrap_or("Choose intelligence");
     element("intelligence-model").set_text_content(Some(name));
-    let summary = if effort.is_empty() {
+    let summary = if model == "phi4-mini:latest" && v.snapshot.settings.voice_provider == "local" {
+        "On this Mac".into()
+    } else if effort.is_empty() {
         "Choose a model and thinking level".to_string()
     } else {
         format!(
@@ -1611,7 +1613,9 @@ fn open_panel(view: &Shared) {
     settings_navigation::on_open(!view.borrow().snapshot.settings.onboarding_complete);
     speakers::on_open();
     let _ = dialog("panel").show_modal();
-    if view.borrow().snapshot.key_authorized {
+    if s.voice_provider == "local" {
+        element("voice-info").set_text_content(None);
+    } else if view.borrow().snapshot.key_authorized {
         let target = view.clone();
         spawn_local(async move {
             if let Err(e) = load_catalog(target, false).await {
@@ -2252,6 +2256,11 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
     ) {
         return Err("An update is being installed".into());
     }
+    if view.borrow().snapshot.settings.voice_provider == "local"
+        && !view.borrow().snapshot.stt_ready
+    {
+        return Err("Local recognition isn’t ready. Open Settings → App and reconnect.".into());
+    }
     if let Some(error) = interaction::voice_setup_error(
         view.borrow().snapshot.stt_ready,
         view.borrow().snapshot.key_configured,
@@ -2341,6 +2350,11 @@ async fn browser_voice(view: Shared) -> Result<(), String> {
             "Waiting for OS keychain access. Check for a system permission prompt, then try again."
                 .into(),
         );
+    }
+    if view.borrow().snapshot.settings.voice_provider == "local"
+        && !view.borrow().snapshot.stt_ready
+    {
+        return Err("Local recognition isn’t ready. Open Settings → App and reconnect.".into());
     }
     if let Some(error) = interaction::voice_setup_error(
         view.borrow().snapshot.stt_ready,
@@ -3134,7 +3148,9 @@ pub fn start() -> Result<(), JsValue> {
         }
         settings.hue = input("hue").value().parse().unwrap_or(192);
         settings.voice_id = select("voice").value();
-        settings.voice_provider = select("provider").value();
+        if !target.borrow().snapshot.connected_mode || settings.voice_provider != "local" {
+            settings.voice_provider = select("provider").value();
+        }
         settings.voice_name = element("voice-value").text_content().unwrap_or_default();
         if settings.voice_id.is_empty() {
             settings.voice_name.clear();
@@ -3685,7 +3701,31 @@ pub fn start() -> Result<(), JsValue> {
                         for id in ["connected-voice", "connected-status"] {
                             let _ = element(id).remove_attribute("hidden");
                         }
-                        element("retry").set_text_content(Some("Sign in with ChatGPT"));
+                        if snapshot.settings.voice_provider == "local" {
+                            let _ = element("panel").set_attribute("data-local-voice", "");
+                            element("settings-category-codex").set_text_content(Some("Local"));
+                            element("connected-voice").set_text_content(Some("Local mode · MLX Whisper recognises English on this Mac. Samantha speaks your replies."));
+                            element("connected-status").set_text_content(Some("Local mode uses Ollama on this Mac. If it stops, open Ollama and reconnect. Your questions stay on this Mac."));
+                            element("retry").set_text_content(Some("Reconnect to Ollama"));
+                            for (id, text) in [
+                                ("voice-summary", "English · Samantha"),
+                                ("connection-summary", "On this Mac"),
+                            ] {
+                                element(id).set_text_content(Some(text));
+                            }
+                            let preview = element("preview-voice");
+                            let _ = preview.set_attribute("aria-label", "Preview Samantha");
+                            preview.set_text_content(Some("Preview Samantha"));
+                            element("wake-privacy").set_text_content(Some(
+                                "Listen for the wake phrase and recognise speech on this Mac.",
+                            ));
+                            element("followup-privacy").set_text_content(Some("After each reply, listen briefly on this Mac. Say “That’s all” or press Escape to stop."));
+                            element("interrupt-description").set_text_content(Some("Keep the microphone on while notdot speaks. Say “Stop” or “Actually…” without the wake phrase. This Mac processes your interruption."));
+                            element("notes-privacy").set_text_content(Some("Say “Make a shopping list” or “Take a note”. This Mac transcribes your dictation and stores your notes."));
+                            let _ = element("local-model-info").remove_attribute("hidden");
+                        } else {
+                            element("retry").set_text_content(Some("Sign in with ChatGPT"));
+                        }
                     }
                     let speak = {
                         let v = target.borrow();

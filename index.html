@@ -109,6 +109,7 @@
       </span>
      </summary>
      <div class="settings-body">
+      <p id="local-model-info" class="hint" hidden>Phi-4 Mini answers on this Mac. No subscription or voice keys are needed. This trial is for the owner only. Codex chats, web search and computer control are off.</p>
       <div class="intelligence-picker" id="intelligence-picker">
        <div class="intelligence-toolbar">
         <label class="sr-only" for="model-search">
@@ -171,7 +172,7 @@
        <strong>
         Voice
        </strong>
-       <small>
+       <small id="voice-summary">
         Service, voice and saved key
        </small>
       </span>
@@ -319,7 +320,7 @@
       <label class="switch-row">
        <span class="switch-copy">
         Listen for my wake phrase
-        <span class="switch-description">
+        <span class="switch-description" id="wake-privacy">
          Listen on this computer. Only your request is sent to the voice service.
         </span>
        </span>
@@ -330,7 +331,7 @@
       <label class="switch-row">
        <span class="switch-copy">
         Keep the conversation going
-        <span class="switch-description">
+        <span class="switch-description" id="followup-privacy">
          After a spoken reply, listen briefly without another click or wake phrase. Audio during this window goes to your speech service. Say “That’s all” or press Escape to stop.
         </span>
        </span>
@@ -540,7 +541,7 @@
       </span>
      </summary>
      <div class="settings-body">
-      <p class="hint">
+      <p class="hint" id="notes-privacy">
        Say “Make a shopping list”, “Add oat milk to that list”, “Take a note” or “Read my packing list”. Each person’s notes are saved on this computer. Your recognition service hears dictation, including Codex if you turn on Codex voice recognition.
       </p>
       <p class="hint">
@@ -763,7 +764,7 @@
        <strong>
         Connection
        </strong>
-       <small>
+       <small id="connection-summary">
         Reconnect or remove your saved key
        </small>
       </span>

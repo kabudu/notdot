@@ -331,6 +331,14 @@ async fn local_owner_request(
     } else if token.starts_with("interrupt-") {
         return false;
     }
+    // A pending note or memory confirmation must stay on device, too.
+    // Its authoritative command handler still checks consent and identity.
+    if crate::local_mode() {
+        return !token.starts_with("host-voice-")
+            && !crate::profile_access::member(identity)
+            && identity.profile == state.profiles.owner().id
+            && !(identity.open_fallback && state.speakers.needs_identification());
+    }
     owner_speech(state, token, identity).await
 }
 

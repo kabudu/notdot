@@ -110,7 +110,28 @@ fn render(state: &Shared) {
     let searching = !state.query.is_empty();
     let mut count = 0;
     for (index, (id, category, _)) in SECTIONS.iter().enumerate() {
-        let visible = if searching {
+        let local = element("panel").has_attribute("data-local-voice");
+        let visible = if local
+            && matches!(
+                *id,
+                "session-section"
+                    | "web-section"
+                    | "usage-section"
+                    | "startup-section"
+                    | "people-section"
+            ) {
+            false
+        } else if local && searching && *id == "intelligence-section" {
+            matches(
+                "local offline ollama phi-4 mini intelligence model",
+                &state.query,
+            )
+        } else if local && searching && *id == "voice-section" {
+            matches(
+                "local offline voice recognition speech english whisper samantha preview",
+                &state.query,
+            )
+        } else if searching {
             matches(&state.searchable[index], &state.query)
         } else {
             *category == state.selected

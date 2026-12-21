@@ -100,3 +100,20 @@ Use the trusted MLX directory described above. Have Daniel and Samantha installe
 Each input voice starts with a fresh conversation. Check the transcripts and expected answers for arithmetic, a follow-up, a correction and recall after changing topic. The probe renders the same reply twice in a seeded random order, comparing a fresh system command with a resident synthesiser. It checks for non-silent audio and comparable durations. No audio plays.
 
 Keep the initial MLX setup and first model load separate from warm turns. Times are milliseconds. `total_ms` sums recognition of an already captured clip, complete answer generation and resident synthesis. `first_ms` measures the first non-zero audio buffer from the worker. `fresh_ms` includes command launch and file handling. Neither path measures time to audible playback. Short synthetic turns cannot verify real interruption, wake behaviour or perceived voice quality.
+
+### Local mode in the Mac QA app
+
+Choose **notdot Local QA** for a local conversation. The standard app and Connected trial keep their own settings. Local QA uses its own profile and conversation history, with saving off by default. It does not import your other profile, voice keys or account session. The owner can use tap-to-talk, follow-ups, interruption and local notes. The trial has no Codex tools, web search or trusted-member sessions. It does not authenticate whoever is sitting at an unlocked Mac.
+
+This trial requires Apple Silicon, the MLX environment above, the default English (US) Samantha voice and an existing local Ollama server on port 11434. Use a trusted local installation. The app checks the installed Phi-4 Mini manifest against the tested digest in `src-tauri/src/qa_local.rs` before sending a request. It rejects other versions and does not pull models. The loopback client ignores proxies and rejects redirects. A missing component stops the turn. There is no retry with a hosted voice or language service.
+
+With the development tools installed, set `NOTDOT_QA_MLX_DIR` to the absolute path of the trusted MLX environment and run the following from the repository root.
+
+```sh
+scripts/build_local_voice_qa.sh
+open "${CARGO_TARGET_DIR:-$PWD/.local/local-voice-qa/target}/debug/bundle/macos/notdot Local QA.app"
+```
+
+The build script creates an ad-hoc signed, machine-specific QA app and runs a silent check before you open it. Keep the bundle on this Mac. It uses a local path to find the recogniser. The check cancels a request, recognises two synthesised questions, streams the replies through the app's conversation adapter and generates WAV audio without playing it. It expects 14 followed by 15. For the synthetic UI check, open the conversation harness with `#local-voice` and run the silent checks.
+
+To test with your voice, click the orb once and allow microphone access if macOS asks. Ask “What is eight plus six?” and wait for the follow-up cue. Say “Now add one to that” and end with “That’s all.” For interruption, ask for a long explanation and say “Stop” or “Actually, what’s five plus seven?” during playback. Microphone timing, echo and speaker quality require live testing. For a long pause, Ollama may reload its model on the next request.

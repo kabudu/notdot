@@ -6,11 +6,18 @@ mod backup;
 mod codex_voice;
 #[cfg(debug_assertions)]
 mod connected;
+#[cfg(debug_assertions)]
+mod qa_local;
+const LOCAL_QA_ID: &str = "com.kabudu.notdot.localqa";
+fn local_mode() -> bool {
+    static LOCAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *LOCAL.get_or_init(|| !cfg!(test) && app_context().config().identifier == LOCAL_QA_ID)
+}
 mod credentials;
 fn connected_mode() -> bool {
     #[cfg(debug_assertions)]
     {
-        connected::enabled()
+        local_mode() || connected::enabled()
     }
     #[cfg(not(debug_assertions))]
     {
@@ -158,6 +165,9 @@ async fn voice_key_loaded(state: &AppState) {
 /// prompt, and record the result unless the provider changed meanwhile or
 /// a save, authorisation or successful read already settled it.
 async fn check_voice_key(state: Arc<AppState>) {
+    if local_mode() {
+        return;
+    }
     let provider = state.snapshot.lock().await.settings.voice_provider.clone();
     let available = state.credentials.read(&provider, false).await.is_ok();
     let recognition = state
@@ -442,7 +452,7 @@ fn app_context() -> tauri::Context<tauri::Wry> {
 // QA isolation follows the exact app identity in optimized and debug builds.
 // Diagnostic commands remain independently gated by debug_assertions.
 fn qa_identifier(identifier: &str) -> bool {
-    identifier == "com.kabudu.notdot.qa"
+    identifier == "com.kabudu.notdot.qa" || identifier == LOCAL_QA_ID
 }
 fn is_qa(app: &tauri::AppHandle) -> bool {
     qa_identifier(&app.config().identifier)
@@ -485,6 +495,7 @@ mod credential_policy_tests {
     #[test]
     fn qa_identity_is_exact_and_independent_of_optimization() {
         assert!(super::qa_identifier("com.kabudu.notdot.qa"));
+        assert!(super::qa_identifier(super::LOCAL_QA_ID));
         for identifier in [
             "com.kabudu.notdot",
             "com.kabudu.notdot.qa.extra",
@@ -583,7 +594,8 @@ async fn snapshot(
         // Distinguish the requested QA route at startup from the provider
         // recorded for each completed turn. Never write the model path.
         report["direct_ready"] = json!(state.direct.lock().await.is_some());
-        report["direct_chatgpt"] = json!(connected_mode());
+        report["direct_chatgpt"] = json!(connected_mode() && !local_mode());
+        report["local_pipeline"] = json!(local_mode());
         report["mlx_ready"] = json!(qa_mlx::ready());
         report["local_whisper_requested"] = json!(
             !snapshot.settings.codex_voice
@@ -1190,7 +1202,27 @@ async fn save_settings(
 ) -> Result<(), String> {
     state.owner_panel(&window)?;
     let context = state.context();
+    if local_mode()
+        && (settings.live_web_search
+            || settings.computer_use
+            || settings.browser_use
+            || settings.model != "phi4-mini:latest"
+            || settings.voice_provider != "local"
+            || settings.voice_id != "samantha"
+            || settings.speech_language != "en"
+            || settings.codex_voice
+            || settings.stt_provider != "voice"
+            || settings.open_desktop
+            || settings.automatic_updates
+            || key.as_ref().is_some_and(|k| !k.is_empty())
+            || stt_key.as_ref().is_some_and(|k| !k.is_empty()))
+    {
+        return Err(
+            "Local mode uses English, Phi-4 Mini and Samantha. No voice keys are needed.".into(),
+        );
+    }
     if connected_mode()
+        && !local_mode()
         && (settings.codex_voice
             || settings.voice_provider != "elevenlabs"
             || settings.model != "gpt-6.3-astra"
@@ -1447,13 +1479,14 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
             || profile_access::member(&identity)
             || (identity.open_fallback && state.speakers.needs_identification())
         {
-            return Err("Connected mode is only available to the owner in this test.".into());
+            return Err("Only the owner can use this voice mode in this test.".into());
         }
-        if qa_mlx::root().is_none()
-            || settings.codex_voice
-            || settings.model != connected::MODEL
-            || settings.effort != "medium"
-            || settings.voice_provider != "elevenlabs"
+        if !local_mode()
+            && (qa_mlx::root().is_none()
+                || settings.codex_voice
+                || settings.model != connected::MODEL
+                || settings.effort != "medium"
+                || settings.voice_provider != "elevenlabs")
         {
             return Err(
                 "Connected mode needs local Whisper, Astra 6.3 Medium and ElevenLabs.".into(),
@@ -1827,16 +1860,13 @@ async fn send_message(
             || profile_access::member(&identity)
             || (identity.open_fallback && state.speakers.needs_identification())
         {
-            return Err("Only the owner can use Connected mode in this test.".into());
+            return Err("Only the owner can use this voice mode in this test.".into());
         }
-        Some(
-            state
-                .direct
-                .lock()
-                .await
-                .clone()
-                .ok_or("Connect your ChatGPT plan in Settings → App → Connection.")?,
-        )
+        Some(state.direct.lock().await.clone().ok_or(if local_mode() {
+            qa_local::OFFLINE
+        } else {
+            "Connect your ChatGPT plan in Settings → App → Connection."
+        })?)
     } else {
         None
     };
@@ -2002,7 +2032,9 @@ async fn send_message(
             .conversation_history
             .then(|| persistence::Exchange {
                 request: request_id.clone(),
-                backend: if connected_mode() {
+                backend: if local_mode() {
+                    "ollama".into()
+                } else if connected_mode() {
                     "chatgpt".into()
                 } else {
                     format!("codex:{tid}")
@@ -2488,6 +2520,9 @@ fn encoded(clip: notdot_voice::AudioClip) -> EncodedAudio {
 // Share the TLS connection with synthesis. No key, voice ID, text or audio
 // is sent by the preflight. A failed preflight must never delay the reply.
 fn prepare_voice_connection(state: &AppState) {
+    if local_mode() {
+        return;
+    }
     let Ok(mut last) = state.voice_connection.lock() else {
         return;
     };
@@ -2542,6 +2577,9 @@ async fn backend(
     state: &AppState,
     provider: Option<String>,
 ) -> Result<Box<dyn notdot_voice::VoiceBackend>, String> {
+    if local_mode() {
+        return Err("Online voice services are off in Local mode.".into());
+    }
     let id = if let Some(id) = provider {
         id
     } else {
@@ -2585,6 +2623,26 @@ async fn recognition_backend(
 }
 #[tauri::command]
 fn voice_providers() -> Vec<notdot_voice::ProviderInfo> {
+    providers_for_mode(local_mode())
+}
+#[test]
+fn local_turns_use_native_pcm_including_followups() {
+    let providers = providers_for_mode(true);
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0].id, "local");
+    assert!(providers[0].streaming_transcription);
+    assert!(providers_for_mode(false).iter().all(|p| p.id != "local"));
+}
+fn providers_for_mode(local: bool) -> Vec<notdot_voice::ProviderInfo> {
+    if local {
+        return vec![notdot_voice::ProviderInfo {
+            id: "local",
+            name: "On this Mac",
+            // Use the native PCM stream for manual, wake and follow-up turns.
+            // MLX receives frames through StreamingTranscriber and decodes on finish.
+            streaming_transcription: true,
+        }];
+    }
     notdot_voice::providers()
 }
 #[tauri::command]
@@ -2679,6 +2737,12 @@ async fn preview_voice(
         .map_err(|_| "Voice service is busy")?;
     state.wake.pause_all();
     let generation = state.quota.generation();
+    #[cfg(debug_assertions)]
+    if local_mode() {
+        return Ok(encoded(
+            qa_local::speech("Hello. I’m ready to talk on this Mac.").await?,
+        ));
+    }
     let result = backend(&state, Some(provider.clone()))
         .await?
         .preview(&voice_id)
@@ -2795,6 +2859,10 @@ async fn speak(
     let voice = state.snapshot.lock().await.settings.voice_id.clone();
     let provider = state.snapshot.lock().await.settings.voice_provider.clone();
     state.wake.pause_all();
+    #[cfg(debug_assertions)]
+    if local_mode() {
+        return Ok(encoded(qa_local::speech(&text).await?));
+    }
     let generation = state.quota.generation();
     let channel = chunks.map(|id| id.channel_on::<_, tauri::ipc::Response>(webview));
     let pushed = std::sync::atomic::AtomicBool::new(false);
@@ -2864,6 +2932,30 @@ async fn voice_smoke() -> Result<(), String> {
     Ok(())
 }
 fn main() {
+    if local_mode()
+        && !(cfg!(all(
+            debug_assertions,
+            target_os = "macos",
+            target_arch = "aarch64"
+        )) && isolated_stt_vault())
+    {
+        eprintln!("Local voice requires the Apple Silicon Mac QA build.");
+        std::process::exit(2);
+    }
+    #[cfg(debug_assertions)]
+    if std::env::args_os().any(|a| a == "--local-probe") {
+        if !local_mode() {
+            std::process::exit(2)
+        }
+        if let Err(e) = tokio::runtime::Runtime::new()
+            .expect("probe runtime")
+            .block_on(qa_local::probe())
+        {
+            eprintln!("Local probe failed: {e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|a| a == "--host-control")
@@ -3079,6 +3171,18 @@ fn main() {
             // before they are read; its memories and notes follow below.
             backup::recover_settings(&dir.join("owner"), &path).map_err(std::io::Error::other)?;
             let settings = Settings::load(&path).map_err(std::io::Error::other)?;
+            #[cfg(debug_assertions)]
+            let settings = if local_mode() {
+                let mut local = qa_local::settings(settings);
+                if !path.exists() {
+                    local.name = "Ava".into();
+                    local.followup_enabled = true;
+                    local.interrupt_enabled = true;
+                }
+                local
+            } else {
+                settings
+            };
             let waiting_for_desktop = !connected_mode()
                 && std::env::args().any(|a| a == "--startup")
                 && settings.startup == notdot_core::settings::Startup::WithCodex;
@@ -3181,8 +3285,8 @@ fn main() {
                     error: None,
                     pending_exchange: None,
                     active_turn: None,
-                    key_configured: false,
-                    key_checking: true,
+                    key_configured: local_mode(),
+                    key_checking: !local_mode(),
                     key_authorized: false,
                     stt_ready: false,
                     codex_voice_status: None,
@@ -3223,17 +3327,23 @@ fn main() {
                 interrupt: interrupt::Interrupt::new(models.clone()),
             });
             app.manage(state.clone());
-            onboarding::spawn(state.clone());
+            if !local_mode() {
+                onboarding::spawn(state.clone());
+            }
             transcription::spawn(app.handle().clone(), state.clone(), capture_input);
             profile_access::spawn_revocation_watch(state.clone());
             speakers::spawn_archive_worker(state.clone());
-            quota::spawn(state.clone());
+            if !local_mode() {
+                quota::spawn(state.clone());
+            }
             persistence::spawn(state.clone());
             initiative::spawn(state.clone());
             initiative::spawn_task_reports(state.clone());
             // Restore silently off the UI thread. Explicit authorization belongs in Settings.
             tauri::async_runtime::spawn(check_voice_key(state.clone()));
-            updates::spawn(app.handle().clone(), state.clone(), updater);
+            if !local_mode() {
+                updates::spawn(app.handle().clone(), state.clone(), updater);
+            }
             let maintenance = state.clone();
             tauri::async_runtime::spawn(async move {
                 let mut interval = tokio::time::interval(Duration::from_secs(30 * 60));

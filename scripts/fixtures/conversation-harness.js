@@ -6,6 +6,11 @@
   const copy = x => JSON.parse(JSON.stringify(x));
   const settings = {browser_use:true,computer_use:true,name:'Ava',model:'gpt-6.1-terra',effort:'medium',hue:192,voice_id:'synthetic',voice_provider:'elevenlabs',speech_language:'en',stt_provider:'voice',voice_name:'Synthetic',memory_enabled:false,session_control:'read_only',task_notifications:false,initiative:{behaviour:'reactive',quiet_start:1320,quiet_end:480,daily_limit:3,gap_minutes:60},onboarding_complete:true,thread_id:'synthetic-thread',startup:'manual',open_desktop:false,automatic_updates:false,followup_enabled:false,followup_seconds:3,wake_enabled:false,wake_name_only:false,microphone_muted:false};
   const state = {settings,profile_id:'owner',phase:'idle',reply:'',speech:{turn:'',text:'',done:false,failed:false},request_id:null,settings_pending:null,error:null,key_configured:true,key_checking:false,key_authorized:true,stt_ready:true,window_visible:true,version:'test',desktop_launch_supported:false,updates:{phase:'idle',version:null,message:'',received:0,total:null,prompt:false},quota:{},wake:{phase:'paused'},learning:{},initiative:{}};
+  const localVoice=location.hash==='#local-voice';
+  if(localVoice){
+    Object.assign(state,{connected_mode:true,key_authorized:false});
+    Object.assign(settings,{voice_provider:'local',voice_id:'samantha',voice_name:'Samantha',model:'phi4-mini:latest'});
+  }
   const speakerCallbacks = [];
   const people={mode:"open",active_profile:"owner",people:[{id:"owner",role:"owner",name:"Me",needs_name:true,voice_enrolled:false,shared_chats:[]}],removed_chats:{archived:0,pending:0},self_removal:null};
   const notebook={version:1,revision:3,notes:[
@@ -99,6 +104,7 @@
     if(cmd==='defer_update'){record('update-defer');state.updates.prompt=false;return null;}
     if(cmd==='snapshot') return copy(state);
     if(cmd==='capture_status') return copy(state.wake);
+    if(localVoice&&cmd==='voice_providers')return [{id:'local',name:'On this Mac',streaming_transcription:true}];
     if(cmd==='voice_providers') return [{id:'elevenlabs',name:'ElevenLabs',streaming_transcription:true}];
     if(cmd==='report_visual'){record('visual',{mode:args.report.mode,timing:args.report.reply_timing});return null;}
     if(cmd==='wake_activity'){record('lease',{ready:args.ready});return null;}
@@ -179,6 +185,19 @@
     const output=document.getElementById('harness-results'),passed=[];
     function ok(name,condition){if(!condition)throw Error(name);passed.push(name);output.textContent=JSON.stringify({status:'running',passed},null,2);}
     try {
+      if(localVoice){
+        await clean();
+        const messages=count('message'),captures=count('capture');
+        await initial();await nextWindow();
+        ok('local tap uses native capture and opens a follow-up',count('capture')===captures+2);
+        submit('Half eight.');await until(()=>count('message')===messages+2);
+        await nextWindow();submit('That’s all.');await sleep(1500);
+        ok('local stop closes without a model request',count('message')===messages+2&&count('capture')===captures+3);
+        await clean();await initial();await nextWindow();
+        await until(()=>state.wake.phase==='paused',5000);await sleep(800);
+        ok('silence stays closed',count('message')===messages+3&&count('capture')===captures+5);
+        output.textContent=JSON.stringify({status:'passed',passed});return;
+      }
       if(location.hash==='#session-retry'){
         for(const cancel of [false,true,'failure']){
           await clean();settings.followup_enabled=false;
