@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 
 pub struct ProfileContext {
     pub id: ProfileId,
+    pub history: crate::persistence::History,
     pub memory: Arc<Memory>,
     pub learning: Learning,
     pub initiative: Initiative,
@@ -32,6 +33,7 @@ pub struct ProfileContext {
     pub settings_consent: SyncMutex<notdot_core::voice_settings::Consent>,
     /// In-memory companion association; durable member metadata belongs to Roster.
     pub thread_id: Mutex<Option<String>>,
+    pub foreground: tokio::sync::Notify,
     pub turn_lock: Mutex<()>,
 }
 
@@ -70,6 +72,7 @@ impl ProfileContext {
         memory.hold_for_restore(pending);
         Ok(Self {
             id,
+            history: crate::persistence::History::new(paths.state),
             memory,
             learning,
             initiative,
@@ -82,6 +85,7 @@ impl ProfileContext {
             session_consent: Default::default(),
             settings_consent: Default::default(),
             thread_id: Mutex::new(thread),
+            foreground: tokio::sync::Notify::new(),
             turn_lock: Mutex::new(()),
         })
     }
@@ -479,6 +483,26 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                if !restarting {
+                    context
+                        .history
+                        .record(
+                            crate::persistence::Exchange {
+                                request: "same-request-across-different-people".into(),
+                                backend: "codex".into(),
+                                model: "first".into(),
+                                question: expected[index].into(),
+                                turn: Some("turn".into()),
+                            },
+                            threads[index].into(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                let chat = context.history.recent(None).await.unwrap();
+                assert_eq!(chat.len(), 2);
+                assert_eq!(chat[0]["content"], expected[index]);
+                assert_eq!(chat[1]["content"], threads[index]);
                 let recalled = context
                     .memory
                     .recall_when_enabled(

@@ -60,9 +60,25 @@ impl VoiceBackend for Deepgram {
         ))
     }
 }
+// A missing score is normal on some streams. Only flag explicit, very low
+// confidence on a short request. Avoid accumulating false alarms on dictation.
+fn uncertain_request(words: &serde_json::Value) -> bool {
+    words.as_array().is_some_and(|words| {
+        words.len() <= 16
+            && words.iter().any(|w| {
+                w["confidence"]
+                    .as_f64()
+                    .is_some_and(|c| (0.0..0.4).contains(&c))
+                    && w["word"]
+                        .as_str()
+                        .is_some_and(|s| s.chars().any(char::is_alphanumeric))
+            })
+    })
+}
+
 struct Flux {
     writer: SplitSink<WebSocketStream<MaybeTlsStream<TcpStream>>, Message>,
-    results: mpsc::Receiver<Result<String, VoiceError>>,
+    results: mpsc::Receiver<Result<(String, bool), VoiceError>>,
     reader: JoinHandle<()>,
     partials: Arc<AtomicU64>,
     first_partial: Arc<AtomicU64>,
@@ -187,7 +203,7 @@ impl Flux {
                 let answer = value["transcript"]
                     .as_str()
                     .filter(|s| !s.trim().is_empty() && s.len() <= 65536)
-                    .map(|s| s.trim().to_owned())
+                    .map(|s| (s.trim().to_owned(), uncertain_request(&value["words"])))
                     .ok_or_else(|| {
                         err(
                             VoiceErrorKind::Provider,
@@ -219,7 +235,7 @@ impl Flux {
         .await
         .map_err(|_| err(VoiceErrorKind::Network, "Deepgram commit timed out"))?
         .map_err(|_| err(VoiceErrorKind::Network, "Deepgram commit failed"))?;
-        let answer = timeout(final_timeout, self.results.recv())
+        let (answer, uncertain) = timeout(final_timeout, self.results.recv())
             .await
             .map_err(|_| {
                 // Report only whether an update was observed, never its content.
@@ -232,6 +248,7 @@ impl Flux {
             })?
             .ok_or_else(|| err(VoiceErrorKind::Network, "Deepgram disconnected"))??;
         self.stats.committed_segments += 1;
+        self.stats.uncertain |= uncertain;
         Ok(answer)
     }
 }
@@ -286,6 +303,23 @@ impl Drop for Flux {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_explicit_low_word_scores_flag_short_requests() {
+        let weak = json!({"word":"Thursday","confidence":0.32});
+        assert!(uncertain_request(
+            &json!([{"word":"on","confidence":1}, weak])
+        ));
+        assert!(!uncertain_request(&json!(vec![weak; 17])));
+        for missing in [
+            json!(null),
+            json!([]),
+            json!([{"word":"test"}]),
+            json!([{"word":"!","confidence":0}]),
+            json!([{"word":"yes","confidence":0.4}]),
+        ] {
+            assert!(!uncertain_request(&missing));
+        }
+    }
     #[tokio::test]
     async fn no_active_turn_warning_is_empty_only_without_observed_speech() {
         for (updates, code, expected) in [
@@ -387,10 +421,10 @@ mod tests {
                                 ("EndOfTurn", "five plus seven"),
                                 ("EndOfTurn", "duplicate must not replay"),
                             ] {
-                                ws.send(Message::Text(json!({"type":"TurnInfo","event":event,"transcript":text,"turn_index":0}).to_string().into())).await.unwrap();
+                                ws.send(Message::Text(json!({"type":"TurnInfo","event":event,"transcript":text,"turn_index":0,"words":[{"word":"five","confidence":if event=="Update"{0.12}else{0.98}}]}).to_string().into())).await.unwrap();
                             }
                         } else {
-                            ws.send(Message::Text(json!({"type":"TurnInfo","event":"EndOfTurn","transcript":"next sentence","turn_index":1}).to_string().into())).await.unwrap();
+                            ws.send(Message::Text(json!({"type":"TurnInfo","event":"EndOfTurn","transcript":"next sentence","turn_index":1,"words":[{"word":"next","confidence":0.21}]}).to_string().into())).await.unwrap();
                             break;
                         }
                     }
@@ -405,9 +439,11 @@ mod tests {
             .unwrap();
         stream.send(&vec![0; 6400]).await.unwrap();
         assert_eq!(stream.commit().await.unwrap(), "five plus seven");
+        assert!(!stream.stats().uncertain);
         assert_eq!(stream.stats().partial_events, 1);
         stream.send(&vec![0; 6400]).await.unwrap();
         assert_eq!(stream.commit().await.unwrap(), "next sentence");
+        assert!(stream.stats().uncertain);
         assert_eq!(stream.stats().committed_segments, 2);
         stream.close().await;
         server.await.unwrap();

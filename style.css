@@ -336,3 +336,22 @@ dialog { overflow-wrap: anywhere; }
 #update-panel .update-panel-actions { flex-wrap: wrap; margin: 18px 0 0; }
 #update-panel .primary-action { background: hsl(var(--hue), 52%, 28%); border-color: hsl(var(--hue), 55%, 53%); }
 @media (prefers-reduced-motion: reduce) { #update-panel, #update-panel * { transition: none; animation: none; } }
+
+#history-view {margin-block: 12px}
+#history-results article {border-top:1px solid currentColor;padding-block:12px;overflow-wrap:anywhere}
+#history-results h4 {font-size:inherit;margin:0 0 6px}
+#history-results p {white-space:pre-wrap;line-height:1.5}
+#history-results details {margin-block:10px}
+#history-results summary {cursor:pointer;line-height:1.5}
+#history-results .reset-confirm {margin-top:8px}
+#history-status:empty {margin:0}
+
+/* The local QA session has a fixed on-device model and voice. */
+#panel[data-local-voice] #voice-section .settings-body > :not(#connected-voice,.voice-field,#voice-info),
+#panel[data-local-voice] #intelligence-section .settings-body > :not(#local-model-info),
+#panel[data-local-voice] #clear-key,
+#panel[data-local-voice] #voice-toggle,
+#panel[data-local-voice] #voice-label {display:none!important}
+#panel[data-local-voice] #voice-section .voice-field {margin-top:10px}
+#panel[data-local-voice] .voice-control {display:block}
+#panel[data-local-voice] #preview-voice {width:auto;min-height:44px;padding:8px 16px}

@@ -102,6 +102,7 @@ struct Inner {
     cancelled: notdot_core::request_cancel::Requests,
 }
 pub struct Wake {
+    worker: std::thread::Thread,
     inner: Arc<Mutex<Inner>>,
 }
 // RAII restores permission for future frontend leases after any failed install.
@@ -144,7 +145,7 @@ impl Wake {
             cancelled: Default::default(),
         }));
         let weak = Arc::downgrade(&inner);
-        std::thread::Builder::new()
+        let handle = std::thread::Builder::new()
             .name("notdot-wake".into())
             .spawn(move || {
                 let mut worker = Worker {
@@ -166,11 +167,14 @@ impl Wake {
                         }
                     };
                     drop(inner);
-                    std::thread::sleep(Duration::from_millis(delay));
+                    std::thread::park_timeout(Duration::from_millis(delay));
                 }
             })
             .expect("wake worker thread");
-        Self { inner }
+        Self {
+            worker: handle.thread().clone(),
+            inner,
+        }
     }
     pub fn status(&self) -> Status {
         self.inner.lock().expect("wake state").status.clone()
@@ -288,6 +292,9 @@ impl Wake {
         i.status.request_id = None;
         i.epoch = i.epoch.wrapping_add(1);
         i.lease = Some(Instant::now());
+        // A parked worker keeps the wake-up even if the click raced its idle loop.
+        drop(i);
+        self.worker.unpark();
         Ok(())
     }
     /// Renew only the current, still-live manual capture, never the wake listener.
@@ -792,6 +799,7 @@ struct Capture {
     total: usize,
     speech: usize,
     silence: usize,
+    paused: bool,
 }
 enum End {
     Continue,
@@ -802,13 +810,27 @@ impl Capture {
     fn accept(&mut self, samples: &[f32], rate: u32, voiced: bool) -> End {
         self.total += samples.len();
         if voiced {
+            // Ignore leading silence. A pause within the request suggests
+            // a slower cadence, so keep the full allowance for the next one.
+            self.paused |= self.speech > 0 && self.silence >= rate as usize * 2 / 5;
             self.speech += samples.len();
             self.silence = 0;
         } else {
             self.silence += samples.len();
         }
         self.samples.extend_from_slice(samples);
-        if self.speech >= rate as usize / 5 && self.silence >= rate as usize * 6 / 5 {
+        // Silero also waits for quiet before reporting the end of speech.
+        // Keep short lead-ins, approvals and extended dictation conservative.
+        let fluent = self.speech >= rate as usize
+            && self.speech < rate as usize * 8
+            && !self.paused
+            && self.limit_secs != Some(12);
+        let endpoint = if fluent {
+            rate as usize * 3 / 5
+        } else {
+            rate as usize * 6 / 5
+        };
+        if self.speech >= rate as usize / 5 && self.silence >= endpoint {
             return End::Submit;
         }
         if self.total >= (rate as usize * self.limit_secs.unwrap_or(30) as usize).min(4_000_000) {
@@ -1130,18 +1152,6 @@ impl Worker {
                 }
             }
         }
-        if manual
-            && self.capture.is_none()
-            && !self.begin_capture(
-                inner,
-                self.mic.as_ref().expect("mic initialized").rate,
-                revision,
-                epoch,
-            )
-        {
-            self.mic = None;
-            return;
-        }
         let mic = self.mic.as_ref().expect("mic initialized");
         match mic.failed.load(Ordering::Relaxed) {
             MIC_QUEUE_FULL => {
@@ -1200,7 +1210,7 @@ impl Worker {
         revision: u64,
         epoch: u64,
     ) -> bool {
-        {
+        let manual = {
             let i = inner.lock().expect("wake state");
             if i.revision != revision
                 || i.epoch != epoch
@@ -1217,10 +1227,17 @@ impl Worker {
                 self.mic = None;
                 return true;
             }
-        }
+            i.manual_token.is_some()
+        };
         // The primary spotter is independent of the per-utterance backup.
         // A timed-out backup decode must not disable all future wake listening.
         // Backup recognition retries only when a new speech segment arrives.
+        // Do not announce listening before samples arrive. The first frame
+        // also goes through the normal streaming and local capture paths.
+        if manual && self.capture.is_none() && !self.begin_capture(inner, rate, revision, epoch) {
+            self.mic = None;
+            return true;
+        }
         let rms = energy(samples);
         if self.capture.is_some() {
             self.stream_audio(samples, rate);
@@ -2446,7 +2463,8 @@ mod tests {
                         End::Continue
                     ));
                 }
-                for _ in 0..59 {
+                // Three fluent seconds should use the 600 ms endpoint.
+                for _ in 0..29 {
                     assert!(matches!(
                         capture.accept(&frame, rate as u32, false),
                         End::Continue
@@ -2481,6 +2499,28 @@ mod tests {
         });
         assert!(wake.start_followup("muted", 8).is_err());
     }
+    #[test]
+    fn fluent_endpoint_keeps_room_for_hesitation_and_approvals() {
+        for rate in [16_000, 48_000] {
+            for (gap, limit, expected) in
+                [(0, 60, 600), (400, 60, 1200), (0, 12, 1200), (300, 30, 600)]
+            {
+                let mut c = Capture {
+                    limit_secs: Some(limit),
+                    ..Default::default()
+                };
+                let mut feed =
+                    |ms, voice| c.accept(&vec![0.; (rate * ms / 1000u32) as usize], rate, voice);
+                assert!(matches!(feed(800, false), End::Continue));
+                assert!(matches!(feed(500, true), End::Continue));
+                assert!(matches!(feed(gap, false), End::Continue));
+                assert!(matches!(feed(700, true), End::Continue));
+                assert!(matches!(feed(expected - 20, false), End::Continue));
+                assert!(matches!(feed(20, false), End::Submit));
+            }
+        }
+    }
+
     #[test]
     fn endpoint_requires_speech_then_silence_and_bounds_recording() {
         let mut capture = Capture::default();
@@ -2538,6 +2578,7 @@ mod tests {
     }
     fn isolated() -> Wake {
         Wake {
+            worker: std::thread::current(),
             inner: Arc::new(Mutex::new(Inner {
                 config: Config {
                     enabled: true,
@@ -2650,6 +2691,45 @@ mod tests {
         assert!(worker.capture.is_none());
         assert!(worker.failed);
     }
+    #[test]
+    fn manual_start_wakes_the_idle_worker() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            std::thread::park_timeout(Duration::from_secs(5));
+            let _ = tx.send(());
+        });
+        let mut wake = isolated();
+        wake.worker = worker.thread().clone();
+        wake.start_manual("manual-ready", 60).unwrap();
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn manual_capture_retains_the_frame_that_signals_readiness() {
+        let _models = model_fixture_guard();
+        let wake = isolated();
+        let (events, mut rx) = tokio::sync::mpsc::channel(4);
+        let mut worker = Worker {
+            events: Some(events),
+            speech_gate: Some(speech::SpeechGate::new(&models()).unwrap()),
+            ..Default::default()
+        };
+        wake.start_manual("manual-ready", 60).unwrap();
+        let epoch = wake.inner.lock().unwrap().epoch;
+        assert!(rx.try_recv().is_err());
+        assert!(!worker.frame(&wake.inner, &[0.125; 320], 16000, 1, epoch));
+        assert!(matches!(
+            rx.try_recv(),
+            Ok(CaptureEvent::Start { manual: true, .. })
+        ));
+        assert_eq!(worker.capture.as_ref().unwrap().samples, vec![0.125; 320]);
+        worker.flush_stream();
+        assert!(
+            matches!(rx.try_recv(),Ok(CaptureEvent::Audio{sequence:0,pcm,..}) if pcm.len()==640)
+        );
+    }
+
     #[test]
     fn manual_capture_ignores_stale_idle_heartbeats_and_old_cancellation() {
         let wake = isolated();

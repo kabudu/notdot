@@ -27,4 +27,5 @@ pub mod voice_settings;
 
 pub mod profiles;
 
+pub mod dictation;
 pub mod notes;

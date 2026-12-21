@@ -19,8 +19,12 @@ pub struct Settings {
     pub voice_provider: String,
     pub speech_language: String,
     pub stt_provider: String,
+    /// Try Codex for ordinary owner speech. Never changes the fallback service.
+    pub codex_voice: bool,
     pub voice_name: String,
     pub memory_enabled: bool,
+    pub conversation_history: bool,
+    pub history_days: u16,
     pub session_control: crate::session_control::Mode,
     pub task_notifications: bool,
     pub initiative: crate::initiative::Policy,
@@ -59,8 +63,11 @@ impl Default for Settings {
             voice_provider: "elevenlabs".into(),
             speech_language: "en".into(),
             stt_provider: "voice".into(),
+            codex_voice: false,
             voice_name: String::new(),
             memory_enabled: false,
+            conversation_history: false,
+            history_days: 0,
             session_control: crate::session_control::Mode::ReadOnly,
             task_notifications: false,
             initiative: crate::initiative::Policy::default(),
@@ -112,6 +119,7 @@ impl Settings {
                 let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
                 let mut settings: Self =
                     serde_json::from_slice(json).map_err(|e| format!("Read settings: {e}"))?;
+                settings.validate_history()?;
                 if settings.voice_id.is_empty() {
                     settings.voice_name.clear();
                 }
@@ -121,7 +129,14 @@ impl Settings {
             Err(e) => Err(format!("Read settings: {e}")),
         }
     }
+    pub fn validate_history(&self) -> Result<(), String> {
+        match self.history_days {
+            0 | 7 | 30 | 90 => Ok(()),
+            _ => Err("Choose a valid conversation history period.".into()),
+        }
+    }
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate_history()?;
         if !(3..=20).contains(&self.followup_seconds) {
             return Err("Choose a follow-up window between 3 and 20 seconds".into());
         }
@@ -255,6 +270,7 @@ mod tests {
         let legacy: Settings = serde_json::from_str(r#"{"name":"Legacy"}"#).unwrap();
         assert_eq!(legacy.startup, Startup::Manual);
         assert_eq!(legacy.stt_provider, "voice");
+        assert!(!legacy.codex_voice);
         assert_eq!(legacy.transcription_id(), legacy.voice_provider);
         assert_eq!(legacy.selection(), crate::models::Selection::default());
         s.model = "runtime-model".into();
@@ -291,9 +307,11 @@ mod tests {
         let restored = Settings::load(&p).unwrap();
         assert!(restored.wake_enabled && restored.wake_name_only && restored.microphone_muted);
 
+        s.codex_voice = true;
         s.stt_provider = "deepgram".into();
         s.speech_language = "en".into();
         s.save(&p).unwrap();
+        assert!(Settings::load(&p).unwrap().codex_voice);
         assert_eq!(Settings::load(&p).unwrap().transcription_id(), "deepgram");
         s.speech_language = "auto".into();
         assert!(s.save(&p).is_err());

@@ -51,7 +51,7 @@ The orb shows when notdot is listening, thinking and speaking. Settings opens wh
 To use it, you need:
 
 1. Codex installed and signed into your ChatGPT account.
-2. A supported speech service and your own API key. Deepgram can transcribe your speech; ElevenLabs can provide the spoken replies. Service charges may apply.
+2. A supported speech service and your own API key. ElevenLabs provides spoken replies and can recognise speech. You can also try Deepgram or Codex for recognition. Service charges may apply.
 3. A microphone and speakers or headphones.
 
 Open notdot and follow the setup panel: connect Codex, sign in through your browser if needed, choose a voice and try a conversation. If Codex is missing, the panel links to the official installation guide. You can stop and continue later. After setup, right-click the orb to change Settings.
@@ -62,9 +62,11 @@ Use notdot to send messages in its chat. Keep the Codex app for viewing that cha
 
 ## Privacy and memory
 
-Wake detection runs on your computer. Audio used to wait for the wake phrase is not sent to a speech service. With voice interruption enabled, speech detected during replies is also sent to your recognition service. Silence stays local. After activation, your chosen services transcribe your request and generate the spoken reply. Codex receives your request and any relevant memories. Notes and lists are the exception: notdot handles them on your computer and does not send them to Codex, although your dictation still goes to the recognition service and anything read back goes to the voice service. If you ask about another local Codex chat, selected messages from that chat are also supplied to the model.
+Wake detection runs on your computer. Audio used to wait for the wake phrase is not sent to a speech service. With voice interruption enabled, speech detected during replies is also sent to your recognition service. Silence stays local. After activation, your chosen services transcribe your request and generate the spoken reply. Codex receives your request and any relevant memories. Saved notes and lists stay on your computer. Dictation goes to the recognition service and read-backs go to the voice service. If you enable [experimental Codex voice recognition](docs/settings.md#voice), Codex receives the recording, including dictated notes. If you ask about another local Codex chat, selected messages from that chat are also supplied to the model.
 
 Voice matching runs on your computer. Saved voiceprints are encrypted there, and setup recordings are discarded once a voiceprint is made. Removing a person deletes their voiceprint and private memories.
+
+In **Settings → Memory → Keep conversation history**, choose how long to keep conversations on this computer. The default is **This session only**. Each person can search and delete their own saved exchanges. Your selected model can receive recent messages and relevant older excerpts.
 
 Saved memories stay on your computer. Turning learning off stops saving and using memories, while keeping existing memories, notes and chat history. Resetting memory does not delete notes, saved Codex chats or backups. Encrypted backups never include keys, sign-ins, saved voices or chat access.
 

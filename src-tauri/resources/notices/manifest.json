@@ -26,7 +26,7 @@
       "source_url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
     }
   ],
-  "cargo_lock_sha256": "1bbaf6678f12815e153d5eba2f4e4942966c5c4260a3a5a5fc939b2013263f19",
+  "cargo_lock_sha256": "91f362a3a402b273427fa3a9c491ca97647bb09e724a1f7ee9a385914e9dd9f8",
   "first_party_license": "Apache-2.0",
   "native_source_components": [
     {
@@ -90,6 +90,14 @@
         "a2840585f8411be8e6826a31ef15ae65c950bd74a2437a73b013398a934ad0c6",
         "4d6bcab46f27d6d0c878e8305d4bdcfe040d52bf6656b9771f04c9fb9902c0ed",
         "c543dab3c100d8741a83b02f397746b1e10fc0046f30b942f308191a68e99407"
+      ]
+    },
+    {
+      "archive_sha256": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa",
+      "archive_url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.41.0.crate",
+      "component": "SQLite 3.55.0 (bundled with libsqlite3-sys)",
+      "original_notices": [
+        "85a5af182b96fd6917f6807346148632860816c1a180f3fe09f2ee8fa0fa2e1e"
       ]
     }
   ],
@@ -2676,6 +2684,52 @@
       "version": "5.4.2"
     },
     {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "fallible-iterator",
+      "original_notices": [
+        "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb"
+      ],
+      "repository": "https://github.com/sfackler/rust-fallible-iterator",
+      "source": {
+        "archive_sha256": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649",
+        "archive_url": "https://static.crates.io/crates/fallible-iterator/fallible-iterator-0.3.0.crate",
+        "kind": "cargo-registry",
+        "published_vcs": {
+          "git": {
+            "sha1": "11cfa0558045e52bdb473c9eab6a1eb35a54e302"
+          },
+          "path_in_vcs": ""
+        }
+      },
+      "standard_terms": {
+        "Apache-2.0": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.3.0"
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "fallible-streaming-iterator",
+      "original_notices": [
+        "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08",
+        "8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0"
+      ],
+      "repository": "https://github.com/sfackler/fallible-streaming-iterator",
+      "source": {
+        "archive_sha256": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a",
+        "archive_url": "https://static.crates.io/crates/fallible-streaming-iterator/fallible-streaming-iterator-0.1.9.crate",
+        "kind": "cargo-registry"
+      },
+      "standard_terms": {
+        "Apache-2.0": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.1.9"
+    },
+    {
       "id": "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.5.0",
       "license_expression": "Apache-2.0 OR MIT",
       "name": "fastrand",
@@ -3786,6 +3840,32 @@
         "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
       },
       "version": "0.17.1"
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
+      "license_expression": "MIT OR Apache-2.0",
+      "name": "hashlink",
+      "original_notices": [
+        "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b",
+        "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c"
+      ],
+      "repository": "https://github.com/djc/hashlink",
+      "source": {
+        "archive_sha256": "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae",
+        "archive_url": "https://static.crates.io/crates/hashlink/hashlink-0.12.3.crate",
+        "kind": "cargo-registry",
+        "published_vcs": {
+          "git": {
+            "sha1": "e5ed7e854d9a515cb39075dfb8b4bd2a392113c2"
+          },
+          "path_in_vcs": ""
+        }
+      },
+      "standard_terms": {
+        "Apache-2.0": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff",
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.12.3"
     },
     {
       "id": "registry+https://github.com/rust-lang/crates.io-index#heck@0.4.1",
@@ -4953,6 +5033,30 @@
         "ISC": "f2ec607f67bb0dd3053b49835b02110d5cd0f8eb6da3aac4dc0b142a6b299be9"
       },
       "version": "0.7.4"
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
+      "license_expression": "MIT",
+      "name": "libsqlite3-sys",
+      "original_notices": [
+        "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
+      ],
+      "repository": "https://github.com/rusqlite/rusqlite",
+      "source": {
+        "archive_sha256": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa",
+        "archive_url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.41.0.crate",
+        "kind": "cargo-registry",
+        "published_vcs": {
+          "git": {
+            "sha1": "2bf39cdd95c32d5eb83dd98acda531ac9acbd1b4"
+          },
+          "path_in_vcs": "libsqlite3-sys"
+        }
+      },
+      "standard_terms": {
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.41.0"
     },
     {
       "id": "registry+https://github.com/rust-lang/crates.io-index#linux-raw-sys@0.12.1",
@@ -7439,6 +7543,30 @@
         "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
       },
       "version": "0.16.2"
+    },
+    {
+      "id": "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.44.0",
+      "license_expression": "MIT",
+      "name": "rusqlite",
+      "original_notices": [
+        "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
+      ],
+      "repository": "https://github.com/rusqlite/rusqlite",
+      "source": {
+        "archive_sha256": "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9",
+        "archive_url": "https://static.crates.io/crates/rusqlite/rusqlite-0.44.0.crate",
+        "kind": "cargo-registry",
+        "published_vcs": {
+          "git": {
+            "sha1": "2bf39cdd95c32d5eb83dd98acda531ac9acbd1b4"
+          },
+          "path_in_vcs": ""
+        }
+      },
+      "standard_terms": {
+        "MIT": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5"
+      },
+      "version": "0.44.0"
     },
     {
       "id": "registry+https://github.com/rust-lang/crates.io-index#rustc-hash@2.1.3",
@@ -12431,6 +12559,8 @@
         "registry+https://github.com/rust-lang/crates.io-index#equivalent@1.0.3",
         "registry+https://github.com/rust-lang/crates.io-index#erased-serde@0.4.11",
         "registry+https://github.com/rust-lang/crates.io-index#errno@0.3.14",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
         "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#fdeflate@0.3.7",
         "registry+https://github.com/rust-lang/crates.io-index#filetime@0.2.29",
@@ -12457,6 +12587,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#glob@0.3.4",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.17.1",
+        "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#heck@0.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#hex@0.4.3",
         "registry+https://github.com/rust-lang/crates.io-index#hound@3.5.1",
@@ -12493,6 +12624,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#keyboard-types@0.8.3",
         "registry+https://github.com/rust-lang/crates.io-index#keyring@3.6.3",
         "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.191",
+        "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
         "registry+https://github.com/rust-lang/crates.io-index#litemap@0.8.3",
         "registry+https://github.com/rust-lang/crates.io-index#lock_api@0.4.14",
         "registry+https://github.com/rust-lang/crates.io-index#log@0.4.34",
@@ -12575,6 +12707,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#rfd@0.15.4",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rubato@0.16.2",
+        "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.44.0",
         "registry+https://github.com/rust-lang/crates.io-index#rustc-hash@2.1.3",
         "registry+https://github.com/rust-lang/crates.io-index#rustix@1.1.5",
         "registry+https://github.com/rust-lang/crates.io-index#rustls-pki-types@1.15.1",
@@ -12813,6 +12946,8 @@
         "registry+https://github.com/rust-lang/crates.io-index#dyn-clone@1.0.20",
         "registry+https://github.com/rust-lang/crates.io-index#equivalent@1.0.3",
         "registry+https://github.com/rust-lang/crates.io-index#erased-serde@0.4.11",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
         "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#fdeflate@0.3.7",
         "registry+https://github.com/rust-lang/crates.io-index#flate2@1.1.10",
@@ -12835,6 +12970,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#glob@0.3.4",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.17.1",
+        "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#heck@0.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#hex@0.4.3",
         "registry+https://github.com/rust-lang/crates.io-index#hound@3.5.1",
@@ -12872,6 +13008,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#keyboard-types@0.8.3",
         "registry+https://github.com/rust-lang/crates.io-index#keyring@3.6.3",
         "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.191",
+        "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
         "registry+https://github.com/rust-lang/crates.io-index#litemap@0.8.3",
         "registry+https://github.com/rust-lang/crates.io-index#lock_api@0.4.14",
         "registry+https://github.com/rust-lang/crates.io-index#log@0.4.34",
@@ -12935,6 +13072,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#rfd@0.15.4",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rubato@0.16.2",
+        "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.44.0",
         "registry+https://github.com/rust-lang/crates.io-index#rustc-hash@2.1.3",
         "registry+https://github.com/rust-lang/crates.io-index#rustls-pki-types@1.15.1",
         "registry+https://github.com/rust-lang/crates.io-index#rustls-platform-verifier@0.7.1",
@@ -13182,6 +13320,8 @@
         "registry+https://github.com/rust-lang/crates.io-index#errno@0.3.14",
         "registry+https://github.com/rust-lang/crates.io-index#event-listener-strategy@0.5.4",
         "registry+https://github.com/rust-lang/crates.io-index#event-listener@5.4.2",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+        "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
         "registry+https://github.com/rust-lang/crates.io-index#fastrand@2.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#fdeflate@0.3.7",
         "registry+https://github.com/rust-lang/crates.io-index#field-offset@0.3.6",
@@ -13222,6 +13362,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#gtk@0.18.2",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#hashbrown@0.17.1",
+        "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
         "registry+https://github.com/rust-lang/crates.io-index#heck@0.4.1",
         "registry+https://github.com/rust-lang/crates.io-index#heck@0.5.0",
         "registry+https://github.com/rust-lang/crates.io-index#hex@0.4.3",
@@ -13265,6 +13406,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#libc@0.2.191",
         "registry+https://github.com/rust-lang/crates.io-index#libdbus-sys@0.2.7",
         "registry+https://github.com/rust-lang/crates.io-index#libloading@0.7.4",
+        "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
         "registry+https://github.com/rust-lang/crates.io-index#linux-raw-sys@0.12.1",
         "registry+https://github.com/rust-lang/crates.io-index#litemap@0.8.3",
         "registry+https://github.com/rust-lang/crates.io-index#lock_api@0.4.14",
@@ -13342,6 +13484,7 @@
         "registry+https://github.com/rust-lang/crates.io-index#rfd@0.15.4",
         "registry+https://github.com/rust-lang/crates.io-index#ring@0.17.14",
         "registry+https://github.com/rust-lang/crates.io-index#rubato@0.16.2",
+        "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.44.0",
         "registry+https://github.com/rust-lang/crates.io-index#rustc-hash@2.1.3",
         "registry+https://github.com/rust-lang/crates.io-index#rustix@1.1.5",
         "registry+https://github.com/rust-lang/crates.io-index#rustls-native-certs@0.8.5",
@@ -13899,6 +14042,29 @@
         }
       ],
       "sha256": "07919255c7e04793d8ea760d6c2ce32d19f9ff02bdbdde3ce90b1e1880929a9b"
+    },
+    "0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb": {
+      "bytes": 1078,
+      "file": "texts/0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+          "package_source": {
+            "archive_sha256": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649",
+            "archive_url": "https://static.crates.io/crates/fallible-iterator/fallible-iterator-0.3.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "11cfa0558045e52bdb473c9eab6a1eb35a54e302"
+              },
+              "path_in_vcs": ""
+            }
+          },
+          "path": "LICENSE-MIT"
+        }
+      ],
+      "sha256": "0816e154b159ba255c563f7c8c7df5bbb8cc5fc96f5ab8cf9f4743b4f41fe7eb"
     },
     "09785877275ffada6c371b652a30e95c26b435126fc0fc62f1bc2d72171f80a4": {
       "bytes": 864,
@@ -21392,6 +21558,29 @@
       ],
       "sha256": "84c6ef3ea9e3254a54d0acf5d3e0c61ae011b8fef7dd6940591cf060e6380a8f"
     },
+    "85a5af182b96fd6917f6807346148632860816c1a180f3fe09f2ee8fa0fa2e1e": {
+      "bytes": 375,
+      "file": "texts/85a5af182b96fd6917f6807346148632860816c1a180f3fe09f2ee8fa0fa2e1e.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
+          "package_source": {
+            "archive_sha256": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa",
+            "archive_url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.41.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "2bf39cdd95c32d5eb83dd98acda531ac9acbd1b4"
+              },
+              "path_in_vcs": "libsqlite3-sys"
+            }
+          },
+          "path": "sqlite3/sqlite3.c"
+        }
+      ],
+      "sha256": "85a5af182b96fd6917f6807346148632860816c1a180f3fe09f2ee8fa0fa2e1e"
+    },
     "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17": {
       "bytes": 665,
       "file": "texts/861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17.txt",
@@ -22321,6 +22510,23 @@
         }
       ],
       "sha256": "8cf56d10131ce201cf69ab74b111d3ebac1acca3833d7efb39ae357224b70edb"
+    },
+    "8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0": {
+      "bytes": 1086,
+      "file": "texts/8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
+          "package_source": {
+            "archive_sha256": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a",
+            "archive_url": "https://static.crates.io/crates/fallible-streaming-iterator/fallible-streaming-iterator-0.1.9.crate",
+            "kind": "cargo-registry"
+          },
+          "path": "LICENSE-MIT"
+        }
+      ],
+      "sha256": "8dcec5569a9be5b0e086c80faed6f1aefa670af0ec29cecc2f714303096887e0"
     },
     "8ea93490d74a5a1b1af3ff71d786271b3f1e5f0bea79ac16e02ec533cef040d6": {
       "bytes": 1067,
@@ -25730,6 +25936,68 @@
       ],
       "sha256": "c0c56f26d9c051cac4d200c34c84e7ae9aaa853e01a982a1df08b09931e518ae"
     },
+    "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f": {
+      "bytes": 1067,
+      "file": "texts/c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#libsqlite3-sys@0.41.0",
+          "package_source": {
+            "archive_sha256": "7afda52a0fe64b054cb7027592478e1121f85e3a81cb767e9920eeb4578572aa",
+            "archive_url": "https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-0.41.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "2bf39cdd95c32d5eb83dd98acda531ac9acbd1b4"
+              },
+              "path_in_vcs": "libsqlite3-sys"
+            }
+          },
+          "path": "LICENSE"
+        },
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#rusqlite@0.44.0",
+          "package_source": {
+            "archive_sha256": "18c59678a9392184cbb205d0b162dd5a96950101ed44679c7afbe676dd6e2cb9",
+            "archive_url": "https://static.crates.io/crates/rusqlite/rusqlite-0.44.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "2bf39cdd95c32d5eb83dd98acda531ac9acbd1b4"
+              },
+              "path_in_vcs": ""
+            }
+          },
+          "path": "LICENSE"
+        }
+      ],
+      "sha256": "c10c1f27337546471e5f7e4e97fdd398b35b9d4e126115dcd22de8d8e65abf6f"
+    },
+    "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b": {
+      "bytes": 10849,
+      "file": "texts/c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
+          "package_source": {
+            "archive_sha256": "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae",
+            "archive_url": "https://static.crates.io/crates/hashlink/hashlink-0.12.3.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "e5ed7e854d9a515cb39075dfb8b4bd2a392113c2"
+              },
+              "path_in_vcs": ""
+            }
+          },
+          "path": "LICENSE-APACHE"
+        }
+      ],
+      "sha256": "c144680885b29e4719e2a51f0aab5439a1e02d980692b5aaf086cae12727f28b"
+    },
     "c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b": {
       "bytes": 11351,
       "file": "texts/c16f8dcf1a368b83be78d826ea23de4079fe1b4469a0ab9ee20563f37ff3d44b.txt",
@@ -26548,6 +26816,32 @@
               },
               "path_in_vcs": "crates/toml_edit"
             }
+          },
+          "path": "LICENSE-APACHE"
+        },
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#fallible-iterator@0.3.0",
+          "package_source": {
+            "archive_sha256": "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649",
+            "archive_url": "https://static.crates.io/crates/fallible-iterator/fallible-iterator-0.3.0.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "11cfa0558045e52bdb473c9eab6a1eb35a54e302"
+              },
+              "path_in_vcs": ""
+            }
+          },
+          "path": "LICENSE-APACHE"
+        },
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#fallible-streaming-iterator@0.1.9",
+          "package_source": {
+            "archive_sha256": "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a",
+            "archive_url": "https://static.crates.io/crates/fallible-streaming-iterator/fallible-streaming-iterator-0.1.9.crate",
+            "kind": "cargo-registry"
           },
           "path": "LICENSE-APACHE"
         }
@@ -28115,6 +28409,29 @@
         }
       ],
       "sha256": "e72111c52b7d96ebe25348dee19f0744f444d3c95ae6b1ecb6ccaecc5bce05ba"
+    },
+    "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c": {
+      "bytes": 1133,
+      "file": "texts/e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c.txt",
+      "origins": [
+        {
+          "kind": "original-package-file",
+          "package": "registry+https://github.com/rust-lang/crates.io-index#hashlink@0.12.3",
+          "package_source": {
+            "archive_sha256": "8fe4badf6aa94b0c8888a01da97c6c5b5757556ca683880f3bc77ff3ca3d2aae",
+            "archive_url": "https://static.crates.io/crates/hashlink/hashlink-0.12.3.crate",
+            "kind": "cargo-registry",
+            "published_vcs": {
+              "git": {
+                "sha1": "e5ed7e854d9a515cb39075dfb8b4bd2a392113c2"
+              },
+              "path_in_vcs": ""
+            }
+          },
+          "path": "LICENSE-MIT"
+        }
+      ],
+      "sha256": "e915669a595b11a200873df8286561881b0e04932f6412a585db6297ba0bc97c"
     },
     "eaf40297c75da471f7cda1f3458e8d91b4b2ec866e609527a13acfa93b638652": {
       "bytes": 1048,
