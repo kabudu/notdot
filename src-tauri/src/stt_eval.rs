@@ -28,7 +28,10 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
         .unwrap_or(dir);
     let settings = Settings::load(&dir.join("settings.json"))?;
     let local = crate::local_voice::model();
-    if local.is_none() && std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").is_some() {
+    if local.is_none()
+        && (crate::qa_mlx::root().is_some()
+            || std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").is_some())
+    {
         return Err("Local evaluation requires the QA app.".into());
     }
     let provider = if local.is_some() {
@@ -119,7 +122,7 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
         };
         println!(
             "{}",
-            serde_json::json!({"uncertain":uncertain,"final_ms":final_ms,"provider":if local.is_some(){"local_whisper"}else{settings.transcription_id()},"path":case.path,"expected":case.expected,"realtime":realtime,"batch":batch,"realtime_ms":realtime_ms,"batch_ms":start.elapsed().as_millis()})
+            serde_json::json!({"uncertain":uncertain,"final_ms":final_ms,"provider":if local.is_some(){crate::local_voice::provider()}else{settings.transcription_id()},"path":case.path,"expected":case.expected,"realtime":realtime,"batch":batch,"realtime_ms":realtime_ms,"batch_ms":start.elapsed().as_millis()})
         );
     }
     Ok(())

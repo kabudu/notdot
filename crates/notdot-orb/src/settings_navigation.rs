@@ -48,7 +48,7 @@ const SECTIONS: [(&str, usize, &str); 15] = [
     (
         "memory-section",
         3,
-        "memory learn remember forget review notes reset",
+        "memory learn remember forget review notes reset search conversations history retention delete",
     ),
     (
         "voice-notes-section",

@@ -66,6 +66,8 @@ Wake detection runs on your computer. Audio used to wait for the wake phrase is 
 
 Voice matching runs on your computer. Saved voiceprints are encrypted there, and setup recordings are discarded once a voiceprint is made. Removing a person deletes their voiceprint and private memories.
 
+In **Settings → Memory → Keep conversation history**, choose how long to keep conversations on this computer. The default is **This session only**. Each person can search and delete their own saved exchanges. Your selected model can receive recent messages and relevant older excerpts.
+
 Saved memories stay on your computer. Turning learning off stops saving and using memories, while keeping existing memories, notes and chat history. Resetting memory does not delete notes, saved Codex chats or backups. Encrypted backups never include keys, sign-ins, saved voices or chat access.
 
 Voice-service keys are stored in your operating system’s credential store. Read [Security](SECURITY.md) for details and how to report a vulnerability.

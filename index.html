@@ -185,7 +185,8 @@
         </option>
        </select>
       </label>
-      <label class="switch-row">
+      <p id="connected-voice" class="hint" hidden>Connected mode · MLX Whisper recognises English on this Mac. ChatGPT answers using Astra 6.3 Medium. ElevenLabs reads replies aloud.</p>
+      <label id="codex-voice-row" class="switch-row">
        <span class="switch-copy"><span id="codex-voice-label">Codex voice recognition · experimental</span>
         <span class="switch-description" id="codex-voice-info">Send recordings, including dictated notes, to Astra through your ChatGPT sign-in. Recognition starts when you finish speaking and may use your Codex allowance. ElevenLabs still speaks replies.</span>
        </span>
@@ -193,7 +194,7 @@
        <span aria-hidden="true" class="switch-track"></span>
       </label>
       <p class="hint" id="codex-fallback" hidden>Your backup handles interruptions, approvals and trusted members. It also takes over if Codex can’t start. <span id="codex-voice-status" role="status"></span></p>
-      <label><span id="recognition-label">Speech recognition</span>
+      <label id="recognition-row"><span id="recognition-label">Speech recognition</span>
        <select id="stt-provider"><option value="voice">Use my voice service</option><option value="deepgram">Deepgram Flux · experimental</option></select>
       </label>
       <div id="deepgram-settings" hidden>
@@ -204,7 +205,7 @@
        <p class="hint" id="stt-key-status" role="status"></p>
        <p class="hint">Your key stays in your computer’s secure key store. Deepgram usage is separate from the voice-usage bar.</p>
       </div>
-      <label>
+      <label id="language-row">
        Spoken language
        <select id="speech-language"><option value="en">English</option><option value="auto">Detect automatically</option></select>
       </label>
@@ -461,6 +462,31 @@
        <span aria-hidden="true" class="switch-track">
        </span>
       </label>
+      <label for="conversation-history">Keep conversation history</label>
+      <select id="conversation-history" aria-describedby="history-description">
+       <option value="off">This session only</option>
+       <option value="7">7 days</option>
+       <option value="30">30 days</option>
+       <option value="90">90 days</option>
+       <option value="0">Until I delete it</option>
+      </select>
+      <p class="hint" id="history-description">Each person has a private history on this computer. Your current model can receive recent messages and relevant older ones. Codex keeps its own chats separately.</p>
+      <label id="history-warning" class="switch-row" hidden>
+       <span class="switch-copy" id="history-warning-text">Delete older history for everyone when I save</span>
+       <input type="checkbox" id="history-confirm" aria-labelledby="history-warning-text"/>
+       <span aria-hidden="true" class="switch-track"></span>
+      </label>
+      <div id="history-view" hidden>
+       <label for="history-query">Search my conversations</label>
+       <input id="history-query" type="search" autocomplete="off" maxlength="120" placeholder="Search questions and replies" aria-controls="history-results"/>
+       <div class="tool-actions">
+        <button type="button" id="history-search">Show recent</button>
+        <button type="button" id="history-hide" hidden>Hide results</button>
+       </div>
+       <p id="history-status" role="status" class="hint" tabindex="-1"></p>
+       <div id="history-results"></div>
+       <button type="button" id="history-next" hidden>Older results</button>
+      </div>
       <p class="hint" id="memory-status" role="status">
       </p>
       <div class="tool-actions">
@@ -479,7 +505,7 @@
         Start with a clean slate?
        </h3>
        <p>
-        Delete every saved memory, unconfirmed memory, summary, older memory record, reminder and suggestion from this computer. Notes and lists are kept. notdot will restart with a new chat.
+        Delete every saved memory, unconfirmed memory, summary, older memory record, reminder and suggestion from this computer. Your recent local conversation history is also removed. Notes and lists are kept. notdot will restart with a new chat.
        </p>
        <p class="hint">
         Your settings and saved key stay as they are. Old chats remain in Codex / ChatGPT history, but notdot will start a fresh chat. Backups and other copies are not erased.
@@ -743,6 +769,7 @@
       </span>
      </summary>
      <div class="settings-body">
+      <p class="hint" id="connected-status" hidden>Connected mode uses your ChatGPT plan for this session. Choose how long to keep conversations in Memory. Codex chats and tools are unavailable in this mode.</p>
       <div class="tool-actions">
        <button id="setup-open" type="button">Check setup and sign-in</button>
        <button id="export-diagnostics" type="button">Save troubleshooting report</button>

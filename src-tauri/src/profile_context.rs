@@ -17,6 +17,7 @@ use tokio::sync::Mutex;
 
 pub struct ProfileContext {
     pub id: ProfileId,
+    pub history: crate::persistence::History,
     pub memory: Arc<Memory>,
     pub learning: Learning,
     pub initiative: Initiative,
@@ -71,6 +72,7 @@ impl ProfileContext {
         memory.hold_for_restore(pending);
         Ok(Self {
             id,
+            history: crate::persistence::History::new(paths.state),
             memory,
             learning,
             initiative,
@@ -481,6 +483,26 @@ mod tests {
                         .await
                         .unwrap();
                 }
+                if !restarting {
+                    context
+                        .history
+                        .record(
+                            crate::persistence::Exchange {
+                                request: "same-request-across-different-people".into(),
+                                backend: "codex".into(),
+                                model: "first".into(),
+                                question: expected[index].into(),
+                                turn: Some("turn".into()),
+                            },
+                            threads[index].into(),
+                        )
+                        .await
+                        .unwrap();
+                }
+                let chat = context.history.recent(None).await.unwrap();
+                assert_eq!(chat.len(), 2);
+                assert_eq!(chat[0]["content"], expected[index]);
+                assert_eq!(chat[1]["content"], threads[index]);
                 let recalled = context
                     .memory
                     .recall_when_enabled(

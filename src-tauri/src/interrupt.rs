@@ -712,6 +712,12 @@ pub async fn interrupt_collect(
     let finalisation_ms = capture_end.0.elapsed().as_millis();
     #[cfg(debug_assertions)]
     let error_kind = completion.result.as_ref().err().map(|error| error.kind);
+    #[cfg(debug_assertions)]
+    let provider = if completion.is_local() {
+        crate::local_voice::provider().to_owned()
+    } else {
+        provider
+    };
     let heard = match completion.result {
         Err(error) if error.kind == notdot_voice::VoiceErrorKind::Refused => {
             Err(crate::Heard::Refused(error.to_string()))
@@ -891,6 +897,7 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
     if heard.iter().all(|word| word == "stop") {
         return Outcome::Stop;
     }
+    let mut reply = words(reply);
     let joined = heard.join(" ");
     // A negated command is not a replacement request either. Forwarding
     // it would still cancel the reply the listener wanted to keep.
@@ -904,7 +911,11 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
             | "don't stop talking"
             | "do not stop talking"
     ) {
-        return Outcome::Resume(ResumeReason::Continue);
+        return Outcome::Resume(if heard == reply {
+            ResumeReason::Echo
+        } else {
+            ResumeReason::Continue
+        });
     }
     if matches!(
         joined.as_str(),
@@ -934,7 +945,6 @@ pub fn classify(transcript: &str, reply: &str, wake_name: &str) -> Outcome {
     // Recognition can render the same number as digits or speech. Match
     // numeric fragments too, without swallowing a single-word correction
     // like a place name. A steering prefix remains part of the request.
-    let mut reply = words(reply);
     // Echo cancellation may leave a few words from the playing sentence
     // immediately before the command. Require an exact multiword match.
     if let [prefix @ .., last] = heard.as_slice()

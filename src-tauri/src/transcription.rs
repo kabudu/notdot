@@ -60,6 +60,11 @@ pub(crate) struct Completion {
     pub(crate) stats: Option<StreamStats>,
 }
 impl Completion {
+    #[cfg(debug_assertions)]
+    pub(crate) fn is_local(&self) -> bool {
+        self.route == Route::Local
+    }
+
     fn failed(error: VoiceError) -> Self {
         Self {
             route: Route::Service,
@@ -168,7 +173,7 @@ impl Streaming {
         #[cfg(debug_assertions)]
         if result.route == Route::Local {
             report.mode = if result.result.is_ok() {
-                "local_whisper"
+                crate::local_voice::provider()
             } else {
                 "local_failed"
             }
@@ -298,9 +303,43 @@ async fn ordinary_owner_request(
     token: &str,
     identity: &notdot_core::profiles::TurnLock,
 ) -> bool {
-    if token.starts_with("interrupt-")
-        || token.starts_with("host-voice-")
-        || state.interrupt.capture_owner(token).is_some()
+    if token.starts_with("interrupt-") || state.interrupt.capture_owner(token).is_some() {
+        return false;
+    }
+    owner_speech(state, token, identity).await
+}
+
+#[cfg(debug_assertions)]
+async fn local_owner_request(
+    state: &AppState,
+    token: &str,
+    identity: &notdot_core::profiles::TurnLock,
+) -> bool {
+    if token != identity.capture_token {
+        return false;
+    }
+    // Only an admitted interruption for this exact reply can use the
+    // local route. Codex dictation continues to exclude all interruptions.
+    if let Some(owner) = state.interrupt.capture_owner(token) {
+        if !token.starts_with("interrupt-")
+            || owner.profile != identity.profile
+            || owner.epoch != identity.epoch
+            || crate::interrupt::current_owner(state).await.as_ref() != Ok(&owner)
+        {
+            return false;
+        }
+    } else if token.starts_with("interrupt-") {
+        return false;
+    }
+    owner_speech(state, token, identity).await
+}
+
+async fn owner_speech(
+    state: &AppState,
+    token: &str,
+    identity: &notdot_core::profiles::TurnLock,
+) -> bool {
+    if token.starts_with("host-voice-")
         || crate::profile_access::member(identity)
         || (identity.open_fallback && state.speakers.needs_identification())
     {
@@ -458,12 +497,11 @@ async fn run(
         }
         snapshot.settings.codex_voice
     };
-    // Debug QA opt-in. Keep the exact same admission boundary as Codex
-    // dictation. Never pass approvals or interruptions to this experiment.
+    // Debug QA opt-in for owner questions and verified interruptions only.
     #[cfg(debug_assertions)]
     if !use_codex
         && let Some(path) = crate::local_voice::model()
-        && ordinary_owner_request(&state, &token, &identity).await
+        && local_owner_request(&state, &token, &identity).await
     {
         let mut voice = crate::local_voice::LocalVoice::new(path, rate);
         let mut result = process_stream(&mut voice, rate, input, prelude, &valid).await;
@@ -479,6 +517,12 @@ async fn run(
             result,
             stats: Some(notdot_voice::realtime::StreamingTranscriber::stats(&voice)),
         };
+    }
+    if crate::connected_mode() {
+        return Completion::failed(VoiceError::new(
+            VoiceErrorKind::Refused,
+            "Local recognition isn’t available for this request.",
+        ));
     }
     if use_codex && ordinary_owner_request(&state, &token, &identity).await {
         match prepare_clip(
@@ -901,6 +945,40 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn local_interrupt_requires_current_owner_and_live_capture() {
+        use notdot_core::{
+            profiles::{Role, SpeakerOutcome},
+            spoken_reply::SpokenReply,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let state = crate::test_support::state(dir.path());
+        let mut identity = crate::test_support::admit(&state, SpeakerOutcome::Disabled)
+            .await
+            .unwrap();
+        assert!(local_owner_request(&state, &identity.capture_token, &identity).await);
+        identity.capture_token = "host-voice-approval".into();
+        assert!(!local_owner_request(&state, &identity.capture_token, &identity).await);
+        let token = "interrupt-active";
+        identity.capture_token = token.into();
+        assert!(!local_owner_request(&state, token, &identity).await);
+        state.snapshot.lock().await.speech =
+            SpokenReply::immediate("current".into(), "Reply".into());
+        let owner = crate::interrupt::current_owner(&state).await.unwrap();
+        let session = state.interrupt.trigger_for_test(owner);
+        state.interrupt.take_trigger(&session, token).unwrap();
+        assert!(local_owner_request(&state, token, &identity).await);
+        assert!(!ordinary_owner_request(&state, token, &identity).await);
+        identity.role = Role::Member;
+        assert!(!local_owner_request(&state, token, &identity).await);
+        identity.role = Role::Owner;
+        state.snapshot.lock().await.speech = SpokenReply::immediate("next".into(), "Reply".into());
+        assert!(!local_owner_request(&state, token, &identity).await);
+        state.interrupt.end();
+        assert!(!local_owner_request(&state, token, &identity).await);
+    }
+
     #[tokio::test]
     async fn codex_never_transcribes_approvals_interruptions_or_members() {
         use notdot_core::{
@@ -939,6 +1017,8 @@ mod tests {
                 .unwrap();
         }
         assert!(!ordinary_owner_request(&state, &token, &identity).await);
+        #[cfg(debug_assertions)]
+        assert!(!local_owner_request(&state, &token, &identity).await);
     }
 
     #[tokio::test]

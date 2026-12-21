@@ -18,7 +18,7 @@ The QA report records a reason for resuming, the service error category if prese
 
 ### Comparing local recognition
 
-In a debug QA build, set `NOTDOT_QA_WHISPER_BASE_EN` to an absolute path to the original whisper.cpp `ggml-base.en.bin` file. The digest is pinned in the app. Turn experimental Codex dictation off. Use English and Deepgram for the comparison. Ordinary owner questions use the local model. The transcript still goes to Codex and the reply to the configured voice service. Interruptions, approvals and other speakers retain the configured recogniser. This is a developer experiment, not an offline mode.
+In a debug QA build, set `NOTDOT_QA_WHISPER_BASE_EN` to an absolute path to the original whisper.cpp `ggml-base.en.bin` file. The digest is pinned in the app. Turn experimental Codex dictation off. Use English and Deepgram for the comparison. Ordinary owner questions and interruptions during the owner’s reply use the local model. The transcript still goes to Codex and the reply to the configured voice service. Approvals and other speakers retain the configured recogniser. This is a developer experiment, not an offline mode.
 
 For a silent comparison, pass `--stt-evaluate` and a JSON array file with `path` and `expected` per synthetic clip. Use mono PCM16 WAV files. Set the local model variable for the offline run. Without it, the command uses the configured service and may incur charges. The evaluation output includes synthetic text. Keep personal recordings out of this test.
 
@@ -70,3 +70,13 @@ Either route then needs: the sentence guard (no interruption listening while a s
 ## Release measures
 
 Before shipping, measure per platform and microphone/speaker setup: detection while speaking at normal and loud playback, false activations per hour of playback (including replies that quote the wake phrase), time from the end of the wake phrase to silence, and resumption after a refusal. Synthetic results must be labelled as such and kept apart from real-person results.
+
+For the Apple Silicon QA comparison, set only `NOTDOT_QA_MLX_DIR` to a trusted absolute directory. It must contain a Python 3.12 environment at `env/bin/python` with mlx-whisper 0.4.3, MLX 0.33.0, NumPy and SciPy. Put the original `config.json` and `weights.npz` from mlx-community/whisper-base.en-mlx revision `aa0678c3466ed62c5c6114ec600a0e1f96820089` in `base.en/` there. This runs that environment's interpreter with an embedded script and anonymous pipes. The worker checks both files, warms the GPU with silence and stays loaded. Check for `mlx_ready` at idle and `mlx_whisper` on each completed turn. A failed local request is never retried against a hosted recogniser. Timing comparisons must separate cold model loading, warm finalisation and time to playback.
+
+### Connected mode on the Mac QA build
+
+Use the MLX setup above and an owner QA profile with English recognition, Codex recognition switched off, Astra 6.3 Medium and a configured ElevenLabs voice. Set `NOTDOT_QA_CONNECTED_DIR` to a private, writable absolute directory with a trusted Python environment at `env/bin/python` containing httpx 0.29.0 and PyJWT[crypto] 2.15.1. The app opens Google Chrome for ChatGPT sign-in. To restart the session, use Settings → App → Connection → Sign in with ChatGPT. Leave the variable unset to use the usual Codex route.
+
+The Mac recognises speech locally. ChatGPT receives the transcript and relevant recalled memories when enabled. ElevenLabs receives reply text and uses separate voice credits. No hosted transcription retry is allowed. By default the direct conversation keeps a bounded set of recent turns in memory until sign-in ends. With saved history enabled, the admitted profile supplies recent exchanges and relevant excerpts from SQLite after sign-in. The registration and a hash of the account identifier stay in the private directory. The app does not save access or refresh tokens. Codex tools, other chats, trusted member sessions and automatic memory learning are outside this trial.
+
+For a silent inference smoke test, set `NOTDOT_QA_CONNECTED_PROBE=1` for the launch. This spends a small amount of plan usage on one arithmetic question after sign-in and discards the response. Check `direct_chatgpt`, `direct_ready` and `mlx_ready` in the QA voice stream status before speaking. Repeat with the Codex executable unavailable. Confirm a normal reply, a follow-up, a correction mid-reply and a spoken stop. Check each turn’s provider separately from startup readiness.

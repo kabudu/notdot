@@ -32,6 +32,31 @@
    }
   }
  }
+ $('settings-category-memory').click();
+ if(!$('memory-section').open)$('memory-section').querySelector('summary').click();
+ $('conversation-history').value='7';
+ $('conversation-history').dispatchEvent(new Event('change',{bubbles:true}));
+ check('shorter retention requires confirmation',shown($('history-warning'))&&!$('history-confirm').checked);
+ $('conversation-history').value='0';
+ $('conversation-history').dispatchEvent(new Event('change',{bubbles:true}));
+ check('restoring retention removes confirmation',!shown($('history-warning')));
+ $('history-query').value='saffron';
+ $('history-query').dispatchEvent(new Event('input',{bubbles:true}));
+ $('history-query').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await sleep(120);
+ const history=$('history-results');
+ check('history search returns plain text',history.textContent.includes('Saffron Café <strong>')&&!history.querySelector('strong'));
+ history.querySelector('summary').click();
+ history.querySelector('[data-action=ask]').click();
+ check('history delete focuses safe action',document.activeElement===history.querySelector('[data-action=keep]'));
+ history.querySelector('[data-action=keep]').click();
+ check('keep preserves history',history.querySelector('.reset-confirm').hidden);
+ history.querySelector('[data-action=ask]').click();
+ history.querySelector('[data-remove]').click();
+ await sleep(120);
+ check('deletion refreshes history',!history.children.length&&$('history-status').textContent.includes('No matching'));
+ $('history-hide').click();
+ check('hide clears private query',!$('history-query').value);
  $('settings-category-voice').click();
  if(!$('people-section').open)$('people-section').querySelector('summary').click();
  const teach=[...$('speaker-people').querySelectorAll('button')].find(b=>b.textContent==='Teach voice');
@@ -182,8 +207,12 @@
  await reopen();
  check('reopened Settings shows no cached notes',!notesText());
  // A slow owner result must not render after another person becomes active.
+ window.delayHistory=true;$('history-query').value='private';$('history-search').click();await sleep(60);
+ check('owner history request started',typeof window.finishOwnerSearch==='function');
  window.notesDelay=700;$('review-voice-notes').click();await sleep(50);
  window.settingsFixture.state.profile_id='member';await sleep(1100);
+ window.finishOwnerSearch();await sleep(100);
+ check('person change discards late history and clears search',!$('history-results').textContent&&!$('history-query').value);
  check('person change clears private Settings content',!notesText().includes('Gate code'));
  check('late owner notes are discarded after a person change',!notesText().includes('Gate code')&&!notesText().includes('shopping list'));
  $('review-voice-notes').click();await sleep(250);

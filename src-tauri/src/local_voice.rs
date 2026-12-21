@@ -12,12 +12,20 @@ use std::{path::PathBuf, sync::OnceLock};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 use zeroize::Zeroizing;
 
+pub fn provider() -> &'static str {
+    if crate::qa_mlx::root().is_some() {
+        "mlx_whisper"
+    } else {
+        "local_whisper"
+    }
+}
 pub fn model() -> Option<PathBuf> {
-    let path = std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN")?;
-    crate::isolated_stt_vault().then(|| PathBuf::from(path))
+    let path = crate::qa_mlx::root()
+        .or_else(|| std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").map(PathBuf::from))?;
+    crate::isolated_stt_vault().then_some(path)
 }
 
-fn invalid() -> VoiceError {
+pub(crate) fn invalid() -> VoiceError {
     VoiceError::new(
         VoiceErrorKind::InvalidInput,
         "Local recognition couldn’t finish. Check the English voice model and try again.",
@@ -152,9 +160,22 @@ impl StreamingTranscriber for LocalVoice {
     }
     async fn commit(&mut self) -> Result<String, VoiceError> {
         let (path, rate, samples) = (self.path.clone(), self.rate, std::mem::take(&mut self.pcm));
-        let (text, uncertain) = tokio::task::spawn_blocking(move || decode(path, rate, samples))
-            .await
-            .map_err(|_| invalid())??;
+        let (text, uncertain) = if crate::qa_mlx::root().is_some() {
+            if !samples.iter().any(|x| x.abs() > 0.0001) {
+                return Err(VoiceError::new(VoiceErrorKind::NoSpeech, "No speech heard"));
+            }
+            let pcm = Zeroizing::new(
+                samples
+                    .iter()
+                    .flat_map(|x| ((*x * 32768.) as i16).to_le_bytes())
+                    .collect::<Vec<_>>(),
+            );
+            crate::qa_mlx::decode(rate, &pcm).await?
+        } else {
+            tokio::task::spawn_blocking(move || decode(path, rate, samples))
+                .await
+                .map_err(|_| invalid())??
+        };
         self.stats.uncertain = uncertain;
         self.stats.committed_segments += 1;
         Ok(text)

@@ -158,6 +158,10 @@ struct Settings {
     voice_name: String,
     memory_enabled: bool,
     #[serde(default)]
+    conversation_history: bool,
+    #[serde(default)]
+    history_days: u16,
+    #[serde(default)]
     session_control: String,
     #[serde(default)]
     task_notifications: bool,
@@ -185,6 +189,8 @@ struct Settings {
 }
 #[derive(Clone, Default, Deserialize)]
 struct Snapshot {
+    #[serde(default)]
+    connected_mode: bool,
     #[serde(default)]
     setup_required: bool,
     #[serde(default)]
@@ -397,6 +403,9 @@ fn document() -> web_sys::Document {
     window().document().expect("notdot document exists")
 }
 fn show_stt_fields() {
+    if !element("connected-voice").has_attribute("hidden") {
+        return;
+    }
     let codex = input("codex-voice").checked();
     element("recognition-label").set_text_content(Some(if codex {
         "Backup speech recognition"
@@ -1522,6 +1531,7 @@ fn open_panel(view: &Shared) {
         let _ = call("wake_activity", json!({"ready":false})).await;
     });
     input("memory").set_checked(s.memory_enabled);
+    notes_panel::configure_history(s.conversation_history, s.history_days);
     for (id, mode) in [
         ("session-read", "read_only"),
         ("session-confirm", "confirm"),
@@ -3133,6 +3143,17 @@ pub fn start() -> Result<(), JsValue> {
         settings.stt_provider = select("stt-provider").value();
         settings.codex_voice = input("codex-voice").checked();
         settings.memory_enabled = input("memory").checked();
+        if !element("history-warning").has_attribute("hidden")
+            && !input("history-confirm").checked()
+        {
+            settings_navigation::reveal("memory-section");
+            message("Confirm the shorter history period before saving.");
+            let _ = input("history-confirm").focus();
+            return;
+        }
+        let period = select("conversation-history").value();
+        settings.conversation_history = period != "off";
+        settings.history_days = period.parse().unwrap_or(0);
         settings.session_control = if input("session-direct").checked() {
             "when_asked"
         } else if input("session-confirm").checked() {
@@ -3291,6 +3312,7 @@ pub fn start() -> Result<(), JsValue> {
         });
     });
     notes_panel::install();
+    notes_panel::install_history(view.clone());
     interruption::install(&view);
     on(element("reset-memory").as_ref(), "click", |_| {
         let _ = element("reset-memory-confirm").remove_attribute("hidden");
@@ -3647,6 +3669,23 @@ pub fn start() -> Result<(), JsValue> {
                     } else {
                         let ready = ready || speakers::recording();
                         let _ = call("wake_activity", json!({"ready":ready})).await;
+                    }
+                    if snapshot.connected_mode && element("connected-voice").has_attribute("hidden")
+                    {
+                        for id in [
+                            "setup-open",
+                            "codex-voice-row",
+                            "codex-fallback",
+                            "recognition-row",
+                            "deepgram-settings",
+                            "language-row",
+                        ] {
+                            let _ = element(id).set_attribute("hidden", "");
+                        }
+                        for id in ["connected-voice", "connected-status"] {
+                            let _ = element(id).remove_attribute("hidden");
+                        }
+                        element("retry").set_text_content(Some("Sign in with ChatGPT"));
                     }
                     let speak = {
                         let v = target.borrow();

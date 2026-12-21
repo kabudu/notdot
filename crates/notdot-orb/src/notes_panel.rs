@@ -21,6 +21,7 @@ fn current(started: u64) -> bool {
 /// Remove every private note, memory, password and waiting restore from the
 /// page. Called when Settings closes and when the active person changes.
 pub fn reset() {
+    hide_history();
     GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
     for id in [
         "voice-notes",
@@ -436,5 +437,234 @@ pub fn install() {
             status("backup-status", &text);
             focus(&element("backup-open"));
         });
+    });
+}
+
+thread_local! {
+    static SEARCH:std::cell::Cell<u64>=const{std::cell::Cell::new(0)};
+}
+fn advance() -> u64 {
+    SEARCH.with(|g| {
+        g.set(g.get().wrapping_add(1));
+        g.get()
+    })
+}
+fn visible(id: &str, show: bool) {
+    let _ = element(id).toggle_attribute_with_force("hidden", !show);
+}
+fn hide_history() {
+    advance();
+    input("history-query").set_value("");
+    status("history-search", "Show recent");
+    status("history-results", "");
+    status("history-status", "");
+    visible("history-hide", false);
+    visible("history-next", false);
+}
+pub fn configure_history(enabled: bool, days: u16) {
+    hide_history();
+    let saved = if enabled {
+        days.to_string()
+    } else {
+        "off".into()
+    };
+    let period = crate::select("conversation-history");
+    period.set_value(&saved);
+    let _ = period.set_attribute("data-saved", &saved);
+    input("history-confirm").set_checked(false);
+    visible("history-warning", false);
+    visible("history-view", enabled);
+}
+fn history_period() {
+    let period = crate::select("conversation-history");
+    let old = period.get_attribute("data-saved").unwrap_or_default();
+    let new = period.value();
+    let days = |v: &str| match v {
+        "off" => 0,
+        "0" => u16::MAX,
+        _ => v.parse().unwrap_or(0),
+    };
+    visible("history-warning", days(&new) < days(&old));
+    input("history-confirm").set_checked(false);
+    status(
+        "history-warning-text",
+        if new == "off" {
+            "Delete all saved local conversations for everyone when I save"
+        } else {
+            "Delete conversations older than this for everyone when I save"
+        },
+    );
+}
+fn render_history(data: Value) -> Result<(), String> {
+    let container = element("history-results");
+    container.set_text_content(None);
+    let items = data["items"].as_array().ok_or("No history available")?;
+    for entry in items {
+        let article = child(&container, "article", None)?;
+        child(&article, "h4", entry["when"].as_str())?;
+        let details = child(&article, "details", None)?;
+        let q = entry["question"].as_str().unwrap_or_default();
+        let label = if q.chars().count() > 110 {
+            format!("{}…", q.chars().take(110).collect::<String>())
+        } else {
+            q.to_string()
+        };
+        child(&details, "summary", Some(&label))?;
+        if label != q {
+            child(&details, "p", Some(q))?;
+        }
+        child(&details, "p", entry["answer"].as_str())?;
+        let show = button(&details, "Delete exchange…", Some("danger-action"))?;
+        show.set_attribute("data-action", "ask").map_err(js_error)?;
+        let prompt = child(&details, "div", None)?;
+        prompt.set_class_name("reset-confirm");
+        prompt.set_attribute("hidden", "").map_err(js_error)?;
+        child(
+            &prompt,
+            "p",
+            Some(
+                "Delete this question and reply from local history? This can’t be undone. Saved memories and provider chats stay unchanged.",
+            ),
+        )?;
+        let row = child(&prompt, "div", None)?;
+        row.set_class_name("tool-actions");
+        let keep = button(&row, "Keep", None)?;
+        keep.set_attribute("data-action", "keep")
+            .map_err(js_error)?;
+        let delete = button(&row, "Delete exchange", Some("danger-action"))?;
+        delete
+            .set_attribute(
+                "data-remove",
+                entry["id"].as_str().ok_or("Missing exchange")?,
+            )
+            .map_err(js_error)?;
+    }
+    let next = data["next"].as_i64();
+    visible("history-next", next.is_some());
+    if let Some(cursor) = next {
+        let _ = element("history-next").set_attribute("data-cursor", &cursor.to_string());
+    }
+    status(
+        "history-status",
+        &match items.len() {
+            0 => "No matching conversations.".into(),
+            1 => "Showing one exchange.".into(),
+            n => format!("Showing {n} exchanges."),
+        },
+    );
+    visible("history-hide", true);
+    focus(&element("history-status"));
+    Ok(())
+}
+fn search_history(view: &crate::Shared, before: Option<i64>, remove: Option<String>) {
+    let serial = advance();
+    let profile = view.borrow().snapshot.profile_id.clone();
+    let query = input("history-query").value();
+    status("history-status", "Loading conversations…");
+    visible("history-next", false);
+    visible("history-hide", true);
+    status("history-results", "");
+    spawn_local(async move {
+        let result = async {
+            if let Some(id) = remove {
+                call("history_delete", json!({"profile":profile,"id":id})).await?;
+            }
+            if serial != SEARCH.get() {
+                return Ok(());
+            }
+            let data = call(
+                "history_search",
+                json!({"profile":profile,"query":query,"before":before}),
+            )
+            .await?;
+            if serial == SEARCH.get() {
+                render_history(serde_wasm_bindgen::from_value(data).map_err(|e| e.to_string())?)?;
+            }
+            Ok::<(), String>(())
+        }
+        .await;
+        if let Err(error) = result
+            && serial == SEARCH.get()
+        {
+            status("history-status", &error);
+        }
+    });
+}
+pub fn install_history(view: crate::Shared) {
+    on(element("conversation-history").as_ref(), "change", |_| {
+        history_period()
+    });
+    on(element("history-hide").as_ref(), "click", |_| {
+        hide_history();
+        focus(&element("history-query"));
+    });
+    on(element("history-query").as_ref(), "input", |_| {
+        advance();
+        status("history-results", "");
+        status("history-status", "");
+        visible("history-next", false);
+        status(
+            "history-search",
+            if input("history-query").value().trim().is_empty() {
+                "Show recent"
+            } else {
+                "Search"
+            },
+        );
+    });
+    let v = view.clone();
+    on(element("history-query").as_ref(), "keydown", move |e| {
+        if e.dyn_ref::<web_sys::KeyboardEvent>()
+            .is_some_and(|k| k.key() == "Enter")
+        {
+            e.prevent_default();
+            e.stop_propagation();
+            search_history(&v, None, None);
+        }
+    });
+    let v = view.clone();
+    on(element("history-search").as_ref(), "click", move |_| {
+        search_history(&v, None, None)
+    });
+    let v = view.clone();
+    on(element("history-next").as_ref(), "click", move |_| {
+        let cursor = element("history-next")
+            .get_attribute("data-cursor")
+            .and_then(|s| s.parse().ok());
+        search_history(&v, cursor, None);
+    });
+    // One listener for all pages. A detached result keeps no private closures.
+    on(element("history-results").as_ref(), "click", move |e| {
+        let Some(node) = e
+            .target()
+            .and_then(|n| n.dyn_into::<web_sys::Element>().ok())
+        else {
+            return;
+        };
+        if let Some(id) = node.get_attribute("data-remove") {
+            search_history(&view, None, Some(id));
+            return;
+        }
+        let Some(details) = node.closest("details").ok().flatten() else {
+            return;
+        };
+        let Some(prompt) = details.query_selector(".reset-confirm").ok().flatten() else {
+            return;
+        };
+        match node.get_attribute("data-action").as_deref() {
+            Some("ask") => {
+                let _ = prompt.remove_attribute("hidden");
+                if let Ok(Some(keep)) = prompt.query_selector("button") {
+                    focus(&keep);
+                }
+            }
+            Some("keep") => {
+                let _ = prompt.set_attribute("hidden", "");
+                if let Ok(Some(ask)) = details.query_selector("button") {
+                    focus(&ask);
+                }
+            }
+            _ => (),
+        }
     });
 }

@@ -154,6 +154,16 @@ This feature is experimental and works in English. It can miss you or wake by mi
 
 Turn on **Remember useful details** to learn preferences, goals and important facts. New learned facts retain the user’s original evidence clause, preserving names, negation and qualifications instead of relying on an AI paraphrase. Fragments that drop a surrounding qualification are rejected. Correcting a fact retires other records containing that same outdated mixed quote, so it cannot remain in recall under a second label. Before saving a new fact from speech, notdot reads it back and listens for your answer. Say **“yes, please save that memory”** to save it, or **“no”** if it heard you wrongly. “Yes” alone, silence or Escape saves nothing. You can then repeat the corrected detail. This also applies to “Remember…” requests. Memory checks and spoken confirmations use your selected AI and voice services.
 
+### Keep conversation history
+
+Choose **This session only** (the default), **7 days**, **30 days**, **90 days** or **Until I delete it**, then save. Saved history helps you pick up a conversation after a restart or a model change. If you already enabled history, your existing exchanges are kept until you delete them. Earlier exchanges that had already been discarded cannot be recovered.
+
+The retention period applies to everyone on this computer. Shortening it requires confirmation because saving removes older exchanges for everyone. Choosing **This session only** clears all saved local conversations. Sharing a Codex chat never grants access to another person’s local history.
+
+With history enabled, use **Search my conversations** to find words in your questions or replies. Leave it blank to see recent exchanges. Open a result to review it or delete that exchange. Deleting it also removes its search entry and local summary. **Hide results** clears the search from the screen.
+
+Only completed exchanges are saved. Your chosen model may receive recent messages and excerpts of relevant older replies even when learning is off. Forgetting a learned memory leaves the conversation intact, and deleting a conversation leaves learned memories intact. Resetting memory also clears the owner’s local conversation history. Provider chats are separate. Local conversation history is excluded from encrypted backups.
+
 ### Correct a memory by speaking
 
 Say what changed, for example “Actually, my favourite tea is rooibos now.” If notdot already remembers something on that subject, it reads back both: “I'll replace ‘My favourite tea is jasmine’ with ‘my favourite tea is rooibos’.” Say **“yes, replace that memory”** to change it. “Yes, save that” or “Yes” alone does not replace anything, and other memories stay as they are. The old wording is kept in the memory's history, and summaries that used it are retired, so it won't come back from a later chat.

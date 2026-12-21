@@ -23,6 +23,8 @@ pub struct Settings {
     pub codex_voice: bool,
     pub voice_name: String,
     pub memory_enabled: bool,
+    pub conversation_history: bool,
+    pub history_days: u16,
     pub session_control: crate::session_control::Mode,
     pub task_notifications: bool,
     pub initiative: crate::initiative::Policy,
@@ -64,6 +66,8 @@ impl Default for Settings {
             codex_voice: false,
             voice_name: String::new(),
             memory_enabled: false,
+            conversation_history: false,
+            history_days: 0,
             session_control: crate::session_control::Mode::ReadOnly,
             task_notifications: false,
             initiative: crate::initiative::Policy::default(),
@@ -115,6 +119,7 @@ impl Settings {
                 let json = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
                 let mut settings: Self =
                     serde_json::from_slice(json).map_err(|e| format!("Read settings: {e}"))?;
+                settings.validate_history()?;
                 if settings.voice_id.is_empty() {
                     settings.voice_name.clear();
                 }
@@ -124,7 +129,14 @@ impl Settings {
             Err(e) => Err(format!("Read settings: {e}")),
         }
     }
+    pub fn validate_history(&self) -> Result<(), String> {
+        match self.history_days {
+            0 | 7 | 30 | 90 => Ok(()),
+            _ => Err("Choose a valid conversation history period.".into()),
+        }
+    }
     pub fn save(&self, path: &Path) -> Result<(), String> {
+        self.validate_history()?;
         if !(3..=20).contains(&self.followup_seconds) {
             return Err("Choose a follow-up window between 3 and 20 seconds".into());
         }
