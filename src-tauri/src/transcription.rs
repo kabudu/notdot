@@ -18,6 +18,8 @@ use tokio::{
 };
 #[derive(Clone, Default, Serialize)]
 pub struct Report {
+    pub capture: Option<crate::wake::CaptureMetrics>,
+    pub local_decode_ms: Option<u64>,
     pub mode: String,
     pub sample_rate: u32,
     pub stats_available: bool,
@@ -178,6 +180,11 @@ impl Streaming {
                 "local_failed"
             }
             .into();
+            if let Some(stats) = result.stats {
+                report.local_decode_ms = stats.local_decode_ms;
+                report.audio_chunks = stats.audio_chunks;
+                report.committed_segments = stats.committed_segments;
+            }
             report.stats_available = result.stats.is_some();
             report.uncertain = result.stats.is_some_and(|s| s.uncertain);
             report.error_kind = result.result.as_ref().err().map(|e| e.kind);
@@ -895,6 +902,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
                     }
                 }
                 CaptureEvent::End {
+                    metrics,
                     token,
                     valid,
                     sequence,
@@ -915,6 +923,7 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
                     );
                     {
                         let mut report = state.streaming.report.lock().await;
+                        report.capture = Some(metrics);
                         report.capture_ended = Some(Instant::now());
                         report.capture_end_ms = std::time::SystemTime::now()
                             .duration_since(std::time::UNIX_EPOCH)
@@ -922,6 +931,23 @@ pub fn spawn(app: AppHandle, state: Arc<AppState>, mut events: mpsc::Receiver<Ca
                             .as_millis()
                             .min(u128::from(u64::MAX))
                             as u64;
+                        if !valid {
+                            report.mode = if metrics.requested_finish {
+                                "ended_without_request"
+                            } else if metrics.voiced_ms == 0 {
+                                "no_speech_detected"
+                            } else {
+                                "speech_too_short"
+                            }
+                            .into();
+                            report.completed_ms = metrics.duration_ms;
+                            report.audio_chunks = sequence;
+                            #[cfg(debug_assertions)]
+                            crate::remember_timing(
+                                &mut *state.streaming.history.lock().await,
+                                serde_json::json!(&*report),
+                            );
+                        }
                     }
                     if valid {
                         let slot = state.streaming.inner.lock().await;
@@ -1142,6 +1168,8 @@ mod tests {
                 report["mode"],
                 if failed {
                     "local_failed"
+                } else if crate::qa_mlx::root().is_some() {
+                    "mlx_whisper"
                 } else {
                     "local_whisper"
                 }

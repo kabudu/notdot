@@ -20,6 +20,8 @@ use tokio_tungstenite::{
 };
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct StreamStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_decode_ms: Option<u64>,
     pub audio_chunks: u64,
     pub partial_events: u64,
     pub committed_segments: u64,

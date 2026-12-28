@@ -12,18 +12,25 @@ use wasm_bindgen_futures::{JsFuture, spawn_local};
 #[wasm_bindgen(inline_js = r#"
 let active = null, guarded = false;
 const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
-const constraints = { audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+// Avoid changing the system input gain just before native follow-up capture.
+const constraints = local => ({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: !local } });
+let shared = null, opening = 0;
+let closing = 0, releasedAt = -Infinity;
+export function inputReleased() {
+  return !active && (shared !== null || !closing && performance.now() - releasedAt >= 200);
+}
 export function releaseProbe(stream) {
   if (stream) for (const track of stream.getTracks()) track.stop();
 }
-export async function interruptSupport(retain) {
+export async function interruptSupport(retain, local) {
+  if (local && shared) return "ok";
   try {
     const supported = navigator.mediaDevices?.getSupportedConstraints?.() || {};
     if (!supported.echoCancellation) return 'unsupported: no echoCancellation constraint';
     if (typeof AudioWorkletNode === 'undefined') return 'unsupported: no AudioWorklet';
     let expired = false;
     await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
-    const request = navigator.mediaDevices.getUserMedia(constraints);
+    const request = navigator.mediaDevices.getUserMedia(constraints(local));
     request.then(stream => { if (expired) for (const track of stream.getTracks()) track.stop(); }, () => {});
     let stream;
     try { stream = await bounded('microphone check', request, 5000); }
@@ -48,25 +55,98 @@ const bounded = (label, promise, ms) => Promise.race([
   promise,
   new Promise((_, reject) => setTimeout(() => reject(new Error(label + ' timed out')), ms)),
 ]);
+// Keep the AEC reference and device stable. Between consumers, discard
+// blocks here instead of forwarding background sound to the native app.
+export function closeInput() {
+  opening++;
+  const input = shared;
+  shared = null;
+  if (!input) return;
+  clearTimeout(input.timer);
+  if (active?.shared === input) void teardown(active);
+  input.node.port.onmessage = null;
+  input.node.disconnect();
+  releaseProbe(input.stream);
+  void input.context.close().catch(() => {});
+}
+window.addEventListener('pagehide', closeInput);
+export async function openInput() {
+  if (shared) return;
+  const id = ++opening;
+  const stream = await interruptSupport(true, true);
+  if (typeof stream === 'string') throw Error('Echo cancellation unavailable. Check microphone access.');
+  let context;
+  try {
+    if (id !== opening) throw Error('Cancelled');
+    context = new AudioContext();
+    await bounded('audio start', context.resume(), 2000);
+    await bounded('worklet', context.audioWorklet.addModule('interrupt-worklet.js'), 3000);
+    if (id !== opening) throw Error('Cancelled');
+    const source = context.createMediaStreamSource(stream);
+    const node = new AudioWorkletNode(context, 'interrupt-16k');
+    source.connect(node);
+    shared = {stream, source, context, node};
+  } catch (error) {
+    releaseProbe(stream);
+    if (context) void context.close().catch(() => {});
+    throw error;
+  }
+}
+export function routeInput(token) {
+  const input = shared;
+  if (!input) return;
+  clearTimeout(input.timer);
+  input.timer = setTimeout(closeInput, 180000);
+  const port = input.node.port;
+  let pending = 0;
+  function detach() {
+    if (port.onmessage === send) port.onmessage = null;
+  }
+  async function send({data}) {
+    if (pending >= 8) { detach(); return; }
+    pending++;
+    try {
+      if (!await invoke('local_capture_audio', {token, samples:Array.from(data)})) detach();
+    } catch (_) { detach(); } // The worker times out a stalled input.
+    finally { pending--; }
+  }
+  port.onmessage = send;
+}
 // Release one listening attempt. Never touches a newer attempt.
 async function teardown(state) {
   state.stopped = true;
   if (active === state) active = null;
+  if (state.shared) {
+    const port = state.shared.node.port;
+    if (port.onmessage === state.handler) port.onmessage = null;
+    return;
+  }
   if (state.node) { state.node.port.onmessage = null; state.node.disconnect(); }
   if (state.stream) for (const t of state.stream.getTracks()) t.stop();
-  if (state.context && state.context.state !== 'closed') await bounded('audio close', state.context.close(), 2000).catch(() => {});
+  closing++;
+  try {
+    if (state.context && state.context.state !== 'closed') await bounded('audio close', state.context.close(), 2000).catch(() => {});
+  } finally {
+    closing--;
+    releasedAt = performance.now();
+  }
 }
-export async function interruptStart(session, onDetect, checked, prime) {
+export async function interruptStart(session, onDetect, checked, prime, local) {
   const previous = active;
   const state = { session, prime, stream: checked, context: null, node: null, busy: 0, stopped: false };
   active = state;
   if (previous) await teardown(previous);
   if (state.stopped || active !== state) return false;
   try {
+    if (local && shared) {
+      releaseProbe(checked);
+      state.shared = shared;
+      state.node = shared.node;
+    } else {
     if (!state.stream) {
       await bounded('microphone permission', invoke('interrupt_permission', {}), 3000);
       if (state.stopped) return false;
-      const request = navigator.mediaDevices.getUserMedia(constraints);
+      const request = navigator.mediaDevices.getUserMedia(constraints(local));
       request.then(stream => { if (state.stopped) releaseProbe(stream); }, () => {});
       state.stream = await bounded('microphone', request, 5000);
     }
@@ -81,6 +161,7 @@ export async function interruptStart(session, onDetect, checked, prime) {
     const source = state.context.createMediaStreamSource(state.stream);
     state.node = new AudioWorkletNode(state.context, 'interrupt-16k');
     source.connect(state.node);
+    }
   } catch (error) {
     await teardown(state);
     throw error;
@@ -101,7 +182,7 @@ export async function interruptStart(session, onDetect, checked, prime) {
     } catch (_) { await teardown(state); }
     finally { pending.length = 0; state.busy = false; }
   }
-  state.node.port.onmessage = ({ data }) => {
+  state.node.port.onmessage = state.handler = ({ data }) => {
     if (state.stopped) return;
     // WebKit may supply zero-filled buffers during a Mac device switch.
     // Discard pre-roll locally until playback begins, even on timeout.
@@ -113,7 +194,12 @@ export async function interruptStart(session, onDetect, checked, prime) {
       for (const sample of data) power += sample * sample;
       const rms = Math.sqrt(power / data.length);
       if (state.prime) {
-        state.flowing ||= !navigator.userAgent?.includes('Macintosh') || rms > 0;
+        // Local QA can receive digital silence until output starts. Two
+        // complete worklet blocks show the clock is advancing. They are
+        // still discarded here, never admitted as an interruption.
+        state.blocks = (state.blocks || 0) + 1;
+        state.flowing ||= !navigator.userAgent?.includes('Macintosh') || rms > 0 ||
+          (local && state.blocks >= 2);
         state.peak = Math.max(state.peak || 0, rms);
       }
       if (rms > .02 || (state.quietNeeded && rms > .006)) state.quietNeeded = 8;
@@ -142,8 +228,14 @@ export function interruptPriming() { return !!active && !active.flowing; }
 export function interruptActive() { return active !== null; }
 "#)]
 extern "C" {
+    #[wasm_bindgen(js_name = openInput)]
+    pub fn open_input() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = routeInput)]
+    pub fn route_input(token: &str);
+    #[wasm_bindgen(js_name = closeInput)]
+    pub fn close_input();
     #[wasm_bindgen(js_name = interruptSupport)]
-    fn interrupt_support(retain: bool) -> js_sys::Promise;
+    fn interrupt_support(retain: bool, local: bool) -> js_sys::Promise;
     #[wasm_bindgen(js_name = releaseProbe)]
     fn release_probe(stream: &JsValue);
     #[wasm_bindgen(js_name = interruptPriming)]
@@ -158,9 +250,12 @@ extern "C" {
         on_detect: &js_sys::Function,
         checked: JsValue,
         prime: bool,
+        local: bool,
     ) -> js_sys::Promise;
     #[wasm_bindgen(js_name = interruptStop)]
     fn interrupt_stop() -> js_sys::Promise;
+    #[wasm_bindgen(js_name = inputReleased)]
+    pub fn input_released() -> bool;
     #[wasm_bindgen(js_name = interruptActive)]
     fn interrupt_active() -> bool;
 }
@@ -176,8 +271,9 @@ impl Drop for Probe {
     }
 }
 
-async fn check_support(probe: Option<&mut Probe>) -> Result<bool, String> {
-    let result = JsFuture::from(interrupt_support(probe.is_some()))
+async fn check_support(view: &Shared, probe: Option<&mut Probe>) -> Result<bool, String> {
+    let local = view.borrow().snapshot.settings.voice_provider == "local";
+    let result = JsFuture::from(interrupt_support(probe.is_some(), local))
         .await
         .map_err(crate::js_error)?;
     let detail = if let Some(probe) = probe
@@ -238,7 +334,13 @@ fn preparing(v: &crate::View) -> bool {
         && v.snapshot.settings_pending.is_none()
         && v.reply_timing.submitted.is_some_and(|start| {
             let age = crate::conversation_now() - start;
-            (500.0..12_500.0).contains(&age)
+            // Local answers can arrive before the usual half-second head start.
+            let start_after = if v.snapshot.settings.voice_provider == "local" {
+                0.
+            } else {
+                500.
+            };
+            (start_after..12_500.0).contains(&age)
         })
 }
 /// Only a companion reply owns an interruptible turn. Opening a microphone
@@ -269,7 +371,7 @@ pub async fn prepare_reply(view: &Shared) -> Probe {
         }
         v.interrupt_checking = true;
     }
-    let ok = check_support(Some(&mut probe)).await.ok();
+    let ok = check_support(view, Some(&mut probe)).await.ok();
     let mut v = view.borrow_mut();
     if v.snapshot.settings.interrupt_enabled {
         v.interrupt_supported = ok;
@@ -318,11 +420,13 @@ pub fn sync_checked(view: &Shared, mut probe: Probe, prime: bool) {
                     }
                 });
                 let prime = prime && !target.borrow().interrupt_armed;
+                let local = target.borrow().snapshot.settings.voice_provider == "local";
                 let ok = JsFuture::from(interrupt_start(
                     &session,
                     on_detect.as_ref().unchecked_ref(),
                     std::mem::take(&mut probe.0),
                     prime,
+                    local,
                 ))
                 .await
                 .map_err(crate::js_error)?;
@@ -624,7 +728,7 @@ pub fn install(view: &Shared) {
                 target.borrow_mut().interrupt_checking = true;
                 let checked = target.clone();
                 spawn_local(async move {
-                    let ok = check_support(None).await.ok();
+                    let ok = check_support(&checked, None).await.ok();
                     {
                         let mut v = checked.borrow_mut();
                         v.interrupt_supported = ok;

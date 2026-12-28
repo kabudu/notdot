@@ -287,6 +287,8 @@ struct ReplyTiming {
     accepted: Option<f64>,
     synthesis: Option<f64>,
     received: Option<f64>,
+    prepared: Option<f64>,
+    play_requested: Option<f64>,
     playing: Option<f64>,
 }
 
@@ -300,6 +302,9 @@ impl ReplyTiming {
             "accepted_to_synthesis_ms": elapsed(self.accepted, self.synthesis),
             "answer_ms": elapsed(self.submitted, self.synthesis),
             "synthesis_ms": elapsed(self.synthesis, self.received),
+            "clip_setup_ms": elapsed(self.received, self.prepared),
+            "interrupt_setup_ms": elapsed(self.prepared, self.play_requested),
+            "player_ms": elapsed(self.play_requested, self.playing),
             "playback_startup_ms": elapsed(self.received, self.playing)
         })
     }
@@ -345,6 +350,8 @@ struct View {
     ended_capture: Option<String>,
     last_capture_cue: String,
     capture_feedback_events: u64,
+    followup_capture: Option<String>,
+    goodbye_events: u64,
     last_poll_at: f64,
     generation: u64,
     frame_clock: visual_state::FrameClock,
@@ -880,7 +887,7 @@ fn reflect_manual_capture_ready(view: &mut View, wake: &Value) -> bool {
     }
     if view.local_phase == Some("starting_capture") {
         if wake["phase"] == "capturing" {
-            let _ = view.meter.wake_cue();
+            let _ = view.meter.capture_cue(view.conversation.starting());
         }
         view.local_phase = Some("listening");
         if view.conversation.starting() {
@@ -977,6 +984,7 @@ async fn say_refusal(view: Shared, line: String, generation: u64) -> Result<(), 
     if view.borrow().generation != generation {
         return Ok(());
     }
+    interruption::close_input();
     {
         let mut v = view.borrow_mut();
         v.capture_token = None;
@@ -1633,6 +1641,7 @@ fn close_panel(view: &Shared) {
     let _ = resize(360., 360.);
 }
 fn mute_capture(view: &Shared) {
+    interruption::close_input();
     let capturing = {
         let v = view.borrow();
         v.recording.is_some()
@@ -1645,6 +1654,12 @@ fn mute_capture(view: &Shared) {
     }
 }
 fn stop_audio(view: &Shared) {
+    reset_audio(view, false);
+}
+fn reset_audio(view: &Shared, keep_input: bool) {
+    if !keep_input {
+        interruption::close_input();
+    }
     spawn_local(async {
         let _ = call("cancel_followup_speech", json!({})).await;
         let _ = call("wake_activity", json!({"ready":false})).await;
@@ -1657,6 +1672,7 @@ fn stop_audio(view: &Shared) {
         });
     }
     v.native_manual = false;
+    v.followup_capture = None;
     v.conversation.close();
     let held = v.interrupt_hold.take().is_some();
     v.interrupt_token = None;
@@ -1875,6 +1891,7 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             let first_sentence = view.borrow().speech_started.is_none();
             let mut probe = interruption::Probe::default();
             if first_sentence {
+                view.borrow_mut().reply_timing.prepared = Some(conversation_now());
                 probe = interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
                     speech_stream::release_clip(&url);
@@ -1889,11 +1906,10 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             // Give echo cancellation a bounded head start before the first
             // sample. Never wait on a device or permission prompt indefinitely.
             interruption::sync_checked(&view, probe, first_sentence);
-            // A connected worklet can precede the device route change. Wait for
-            // its first 100 ms block, with a hard limit for silent devices.
-            // Timers can be coalesced under load. Count elapsed time rather
-            // than assuming every 10 ms timer fires on schedule.
-            let deadline = conversation_now() + 800.;
+            // Local QA overlaps route preparation with synthesis. Bound the
+            // remaining wait without disabling echo cancellation or the worklet.
+            let local = view.borrow().snapshot.settings.voice_provider == "local";
+            let deadline = conversation_now() + if local { 200. } else { 800. };
             while conversation_now() < deadline {
                 if !first_sentence
                     || view.borrow().generation != generation
@@ -1912,6 +1928,7 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             if first_sentence {
                 view.borrow_mut().interrupt_armed = true;
                 interruption::arm();
+                view.borrow_mut().reply_timing.play_requested = Some(conversation_now());
             }
             start_clip(&view, url).await?;
             if first_sentence {
@@ -2161,7 +2178,17 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         .await?;
         return Ok(());
     }
-    if view.borrow().conversation.listening() && conversation::is_goodbye(&text) {
+    // Bind the close command to the original capture even if a profile
+    // refresh changed the orb's phase while transcription was pending.
+    let captured_followup = view
+        .borrow_mut()
+        .followup_capture
+        .take()
+        .is_some_and(|token| Some(token) == capture_token);
+    if (captured_followup || view.borrow().conversation.listening())
+        && conversation::is_goodbye(&text)
+    {
+        view.borrow_mut().goodbye_events += 1;
         stop_audio(&view);
         return Ok(());
     }
@@ -2222,6 +2249,29 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
         call("finish_capture", json!({"token":token})).await?;
         return Ok(());
     }
+    if followup && view.borrow().snapshot.settings.voice_provider == "local" {
+        // Wait for the interruption consumer to release the shared worklet.
+        let deadline = conversation_now() + 2600.;
+        loop {
+            {
+                let v = view.borrow();
+                if v.generation != expected_generation || !v.conversation.starting() {
+                    return Ok(());
+                }
+                if !v.interrupt_starting && !v.interrupt_checking && interruption::input_released()
+                {
+                    break;
+                }
+            }
+            if conversation_now() >= deadline {
+                view.borrow_mut().conversation.close();
+                return Err(
+                    "The microphone is still switching back. Tap the orb to try again.".into(),
+                );
+            }
+            speech_delay(25).await?;
+        }
+    }
     let providers: Vec<Value> =
         serde_wasm_bindgen::from_value(call("voice_providers", json!({})).await?)
             .map_err(|e| e.to_string())?;
@@ -2273,10 +2323,9 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
         call("stop", json!({"requestId":request_id})).await?;
     }
     let pending_confirmation = view.borrow_mut().confirmation_listening.take();
-    stop_audio(&view);
+    reset_audio(&view, followup && selected == "local");
     view.borrow_mut().confirmation_listening = pending_confirmation;
     let generation = view.borrow().generation;
-    let token = format!("capture-{:.0}-{generation}", js_sys::Date::now());
     let limit = if view.borrow().update_listening.is_some()
         || view.borrow().confirmation_listening.is_some()
     {
@@ -2284,30 +2333,53 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
     } else {
         60
     };
+    let continuous = selected == "local" && limit == 60;
+    let prefix = if continuous {
+        "capture-local"
+    } else {
+        "capture"
+    };
+    let token = format!("{prefix}-{:.0}-{generation}", js_sys::Date::now());
     {
         let mut v = view.borrow_mut();
         v.native_manual = true;
         if followup {
+            v.followup_capture = Some(token.clone());
             v.conversation.begin_capture();
         }
         v.capture_token = Some(token.clone());
         v.local_phase = Some("starting_capture");
     }
-    let result = call(
-        "start_capture",
-        json!({"token":token,"limit":limit,"followup":followup}),
-    )
+    let result = async {
+        if continuous {
+            wasm_bindgen_futures::JsFuture::from(interruption::open_input())
+                .await
+                .map_err(js_error)?;
+            if view.borrow().generation != generation {
+                return Err("Cancelled".to_owned());
+            }
+        }
+        call(
+            "start_capture",
+            json!({"token":token,"limit":limit,"followup":followup}),
+        )
+        .await
+    }
     .await;
     if view.borrow().generation != generation {
         let _ = call("cancel_capture", json!({"token":token})).await;
         return Ok(());
     }
     if let Err(error) = result {
+        interruption::close_input();
         view.borrow_mut().conversation.close();
         view.borrow_mut().native_manual = false;
         view.borrow_mut().capture_token = None;
         view.borrow_mut().local_phase = None;
         return Err(error);
+    }
+    if continuous {
+        interruption::route_input(&token);
     }
     Ok(())
 }
@@ -4136,6 +4208,10 @@ pub fn start() -> Result<(), JsValue> {
                             v.local_phase = Some("synthesizing");
                             v.generation
                         };
+                        if target.borrow().snapshot.settings.voice_provider == "local" {
+                            let current = target.borrow().snapshot.clone();
+                            interruption::tick(&target, &current);
+                        }
                         let voice_target = target.clone();
                         spawn_local(async move {
                             let result = stream_speech(voice_target.clone(), generation).await;
@@ -4156,6 +4232,9 @@ pub fn start() -> Result<(), JsValue> {
                                     let ended = v.audio.as_ref().is_some_and(|audio| audio.ended());
                                     v.conversation
                                         .after_reply(conversation_now(), enabled, ended);
+                                    if !v.conversation.active() {
+                                        interruption::close_input();
+                                    }
                                     drop(v);
                                     // Release interruption listening as the
                                     // reply ends, not at the next poll.
@@ -4510,7 +4589,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"reply_timing":v.reply_timing.report(),"first_clip":serde_wasm_bindgen::from_value::<Value>(speech_stream::first_clip_stats()).ok(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"reply_timing":v.reply_timing.report(),"first_clip":serde_wasm_bindgen::from_value::<Value>(speech_stream::first_clip_stats()).ok(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"goodbye_events":v.goodbye_events,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });
@@ -4751,9 +4830,11 @@ fn reply_timing_only_counts_completed_stages() {
     assert_eq!(timing.report()["answer_ms"], 1000);
     assert!(timing.report()["synthesis_ms"].is_null());
     timing.received = Some(1420.0);
+    timing.prepared = Some(1430.);
+    timing.play_requested = Some(1530.);
     timing.playing = Some(1560.0);
     assert_eq!(
         timing.report(),
-        json!({"submit_ms":60,"accepted_to_synthesis_ms":940,"answer_ms":1000, "synthesis_ms":320, "playback_startup_ms":140})
+        json!({"submit_ms":60,"accepted_to_synthesis_ms":940,"answer_ms":1000, "synthesis_ms":320, "clip_setup_ms":10,"interrupt_setup_ms":100,"player_ms":30,"playback_startup_ms":140})
     );
 }

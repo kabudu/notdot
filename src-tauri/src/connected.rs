@@ -82,6 +82,11 @@ fn status(code: u16) -> &'static str {
     }
 }
 impl Session {
+    pub fn prepare_local_capture(&self) {
+        if self.token.is_none() {
+            crate::qa_local::prepare_capture(self.http.clone());
+        }
+    }
     pub async fn login() -> Result<Arc<Self>, String> {
         if crate::local_mode() {
             return Ok(Arc::new(Self {

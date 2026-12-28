@@ -53,6 +53,7 @@ pub enum CaptureEvent {
     End {
         token: String,
         valid: bool,
+        metrics: CaptureMetrics,
         sequence: u64,
     },
     Cancel {
@@ -85,6 +86,11 @@ pub struct Status {
     pub fallback_failures: u64,
     pub fallback_warning: Option<String>,
 }
+struct LocalInput {
+    blocks: std::collections::VecDeque<Vec<f32>>,
+    last: Instant,
+}
+
 struct Inner {
     config: Config,
     revision: u64,
@@ -96,9 +102,12 @@ struct Inner {
     status: Status,
     pending: Option<(u64, Vec<u8>, Instant)>,
     manual_token: Option<String>,
+    // Only local QA conversations supply echo-cancelled worklet blocks.
+    local_input: Option<LocalInput>,
     finish_requested: bool,
     manual_limit: u32,
     manual_initial_silence: u32,
+    manual_followup: bool,
     cancelled: notdot_core::request_cancel::Requests,
 }
 pub struct Wake {
@@ -139,9 +148,11 @@ impl Wake {
             lease: None,
             pending: None,
             manual_token: None,
+            local_input: None,
             finish_requested: false,
             manual_limit: 60,
             manual_initial_silence: 8,
+            manual_followup: false,
             cancelled: Default::default(),
         }));
         let weak = Arc::downgrade(&inner);
@@ -183,6 +194,7 @@ impl Wake {
         let mut i = self.inner.lock().expect("wake state");
         i.config = config(settings);
         i.manual_token = None;
+        i.local_input = None;
         i.finish_requested = false;
         i.revision = i.revision.wrapping_add(1);
         i.epoch = i.epoch.wrapping_add(1);
@@ -208,6 +220,7 @@ impl Wake {
             }
             i.lease = None;
             i.manual_token = None;
+            i.local_input = None;
             i.pending = None;
             i.status.request_id = None;
         }
@@ -217,6 +230,7 @@ impl Wake {
         i.epoch = i.epoch.wrapping_add(1);
         i.lease = None;
         i.manual_token = None;
+        i.local_input = None;
         i.pending = None;
         i.status.request_id = None;
     }
@@ -267,12 +281,18 @@ impl Wake {
         Ok(guard)
     }
     pub fn start_manual(&self, token: &str, limit: u32) -> Result<(), String> {
-        self.start_capture(token, limit, 8)
+        self.start_capture(token, limit, 8, false)
     }
     pub fn start_followup(&self, token: &str, seconds: u32) -> Result<(), String> {
-        self.start_capture(token, 60, seconds)
+        self.start_capture(token, 60, seconds, true)
     }
-    fn start_capture(&self, token: &str, limit: u32, initial_silence: u32) -> Result<(), String> {
+    fn start_capture(
+        &self,
+        token: &str,
+        limit: u32,
+        initial_silence: u32,
+        followup: bool,
+    ) -> Result<(), String> {
         notdot_core::request_cancel::Requests::validate(token)?;
         if ![12, 60].contains(&limit) || !(3..=20).contains(&initial_silence) {
             return Err("Invalid recording limit".into());
@@ -284,9 +304,15 @@ impl Wake {
         if i.config.muted || i.cancelled.is_cancelled(token) {
             return Err("Voice capture cancelled or muted".into());
         }
+        i.local_input = (crate::local_mode() && limit == 60 && token.starts_with("capture-local-"))
+            .then(|| LocalInput {
+                blocks: Default::default(),
+                last: Instant::now(),
+            });
         i.manual_token = Some(token.to_owned());
         i.manual_limit = limit;
         i.manual_initial_silence = initial_silence;
+        i.manual_followup = followup;
         i.finish_requested = false;
         i.pending = None;
         i.status.request_id = None;
@@ -296,6 +322,33 @@ impl Wake {
         drop(i);
         self.worker.unpark();
         Ok(())
+    }
+    pub fn local_audio(&self, token: &str, samples: Vec<f32>) -> Result<bool, String> {
+        let mut i = self.inner.lock().expect("wake state");
+        if i.manual_token.as_deref() != Some(token)
+            || i.config.muted
+            || i.pending.is_some()
+            || i.suspended.is_some()
+            || !i
+                .lease
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
+        {
+            return Ok(false);
+        }
+        let Some(input) = &mut i.local_input else {
+            return Ok(false);
+        };
+        if input.blocks.len() >= 8
+            || samples.len() != 1280
+            || !samples.iter().all(|v| v.is_finite() && v.abs() <= 2.)
+        {
+            return Err("Microphone audio interrupted".into());
+        }
+        input.last = Instant::now();
+        input.blocks.push_back(samples);
+        drop(i);
+        self.worker.unpark();
+        Ok(true)
     }
     /// Renew only the current, still-live manual capture, never the wake listener.
     pub fn renew_manual(&self, token: &str) -> bool {
@@ -331,6 +384,7 @@ impl Wake {
         if active {
             i.lease = None;
             i.manual_token = None;
+            i.local_input = None;
             i.pending = None;
             i.status.request_id = None;
             i.epoch = i.epoch.wrapping_add(1);
@@ -357,6 +411,7 @@ impl Wake {
         }
         let (_, bytes, _) = i.pending.take().expect("pending checked");
         i.manual_token = None;
+        i.local_input = None;
         i.epoch = i.epoch.wrapping_add(1);
         i.lease = None;
         i.status.request_id = None;
@@ -793,6 +848,8 @@ impl VoiceGate {
 
 #[derive(Default)]
 struct Capture {
+    followup: bool,
+    peak_rms: f32,
     samples: Vec<f32>,
     limit_secs: Option<u32>,
     initial_silence_secs: Option<u32>,
@@ -801,12 +858,29 @@ struct Capture {
     silence: usize,
     paused: bool,
 }
+#[derive(Clone, Copy, Debug, Serialize, Default)]
+pub struct CaptureMetrics {
+    pub followup: bool,
+    pub duration_ms: u64,
+    pub voiced_ms: u64,
+    pub peak_rms: f32,
+    pub requested_finish: bool,
+}
 enum End {
     Continue,
     Submit,
     Empty,
 }
 impl Capture {
+    fn metrics(&self, rate: u32, requested_finish: bool) -> CaptureMetrics {
+        CaptureMetrics {
+            followup: self.followup,
+            duration_ms: self.total as u64 * 1000 / u64::from(rate),
+            voiced_ms: self.speech as u64 * 1000 / u64::from(rate),
+            peak_rms: self.peak_rms,
+            requested_finish,
+        }
+    }
     fn accept(&mut self, samples: &[f32], rate: u32, voiced: bool) -> End {
         self.total += samples.len();
         if voiced {
@@ -928,6 +1002,7 @@ impl Worker {
         self.stream_sequence = 0;
         self.stream_packet.clear();
         self.capture = Some(Capture {
+            followup: manual && i.manual_followup,
             limit_secs: Some(if manual { i.manual_limit } else { 30 }),
             initial_silence_secs: Some(if manual { i.manual_initial_silence } else { 8 }),
             ..Default::default()
@@ -1051,7 +1126,8 @@ impl Worker {
                 d.reset();
             }
         }
-        if revision != self.revision {
+        let reconfigured = revision != self.revision;
+        if reconfigured {
             self.revision = revision;
             self.detector = None;
             self.speech_gate = None;
@@ -1064,6 +1140,12 @@ impl Worker {
                 muted: config.muted,
                 ..Status::default()
             };
+        }
+        // Load the local speech gate before the first tap. No device opens
+        // here. The normal mute, visibility and lease checks still own capture.
+        #[cfg(debug_assertions)]
+        if reconfigured && crate::local_mode() && !config.muted && !manual {
+            self.speech_gate = speech::SpeechGate::new(models).ok();
         }
         if (!config.enabled && !manual)
             || config.muted
@@ -1137,6 +1219,28 @@ impl Worker {
                     .lease
                     .is_some_and(|t| t.elapsed() < Duration::from_secs(3))
             {
+                return;
+            }
+        }
+        // Never open a second device for a WebKit conversation. Pass audio
+        // through the same speech gate, endpointer and capture events.
+        if manual {
+            let mut i = inner.lock().expect("wake state");
+            if i.epoch != epoch {
+                return;
+            }
+            if let Some(input) = &mut i.local_input {
+                let stale = input.last.elapsed() > Duration::from_secs(3);
+                let block = input.blocks.pop_front();
+                drop(i);
+                if stale {
+                    self.error(
+                        inner,
+                        "Microphone stopped responding. Tap the orb to retry.".into(),
+                    );
+                } else if let Some(samples) = block {
+                    self.frame(inner, &samples, 16000, revision, epoch);
+                }
                 return;
             }
         }
@@ -1254,8 +1358,10 @@ impl Worker {
                 }
             };
             let capture = self.capture.as_mut().expect("capture initialized");
+            capture.peak_rms = capture.peak_rms.max(rms);
             let mut end = capture.accept(samples, rate, voiced);
-            if inner.lock().expect("wake state").finish_requested {
+            let requested_finish = inner.lock().expect("wake state").finish_requested;
+            if requested_finish {
                 end = if capture.speech >= rate as usize / 5 {
                     End::Submit
                 } else {
@@ -1265,6 +1371,7 @@ impl Worker {
             match end {
                 End::Continue => {}
                 end => {
+                    let metrics = capture.metrics(rate, requested_finish);
                     let wav = if matches!(end, End::Submit) {
                         capture.wav(rate).ok()
                     } else {
@@ -1290,11 +1397,13 @@ impl Worker {
                         return true;
                     }
                     if let Some(bytes) = wav {
+                        i.local_input = None;
                         i.pending = Some((self.sequence, bytes, Instant::now()));
                         i.status.request_id = Some(self.sequence);
                         i.status.phase = "ready".into();
                     } else {
                         i.manual_token = None;
+                        i.local_input = None;
                         i.status.phase = "paused".into();
                         i.status.message =
                             "No request heard. Say the wake phrase to try again.".into();
@@ -1304,6 +1413,7 @@ impl Worker {
                     let valid = i.pending.is_some();
                     drop(i);
                     self.event(CaptureEvent::End {
+                        metrics,
                         token,
                         valid,
                         sequence: self.stream_sequence,
@@ -2426,6 +2536,19 @@ mod tests {
         assert_eq!(streamed, samples.len() * 2);
     }
     #[test]
+    fn followup_metrics_distinguish_brief_speech_from_silence() {
+        let mut c = Capture {
+            followup: true,
+            ..Default::default()
+        };
+        c.accept(&[0.; 1600], 16000, false);
+        assert_eq!(c.metrics(16000, false).voiced_ms, 0);
+        c.accept(&[0.1; 1600], 16000, true);
+        let metrics = c.metrics(16000, true);
+        assert!(metrics.followup && metrics.requested_finish);
+        assert_eq!((metrics.duration_ms, metrics.voiced_ms), (200, 100));
+    }
+    #[test]
     fn followup_silence_windows_expire_but_do_not_truncate_started_speech() {
         for seconds in [3, 8, 20] {
             for rate in [16000, 48000] {
@@ -2593,13 +2716,72 @@ mod tests {
                 lease: Some(Instant::now()),
                 status: Status::default(),
                 manual_token: None,
+                local_input: None,
                 manual_limit: 60,
                 manual_initial_silence: 8,
+                manual_followup: false,
                 finish_requested: false,
                 cancelled: Default::default(),
                 pending: Some((42, vec![1, 2, 3], Instant::now())),
             })),
         }
+    }
+    #[test]
+    fn local_worklet_question_and_followup_reach_ready_without_a_native_device() {
+        let _guard = model_fixture_guard();
+        let wake = isolated();
+        let mut worker = Worker::default();
+        let mut samples = vec![0.; 6400];
+        samples.extend(audio("hey-ava.wav"));
+        samples.extend(vec![0.; 32000]);
+        for (idx, token) in ["capture-local-1", "capture-local-2"]
+            .into_iter()
+            .enumerate()
+        {
+            if idx == 0 {
+                wake.start_manual(token, 60).unwrap();
+            } else {
+                wake.start_followup(token, 8).unwrap();
+            }
+            wake.inner.lock().unwrap().local_input = Some(LocalInput {
+                blocks: Default::default(),
+                last: Instant::now(),
+            });
+            for block in samples.chunks_exact(1280) {
+                assert!(wake.renew_manual(token));
+                assert!(wake.local_audio(token, block.to_vec()).unwrap());
+                worker.tick(&models(), &wake.inner);
+                assert!(worker.mic.is_none());
+                if wake.status().phase == "ready" {
+                    break;
+                }
+            }
+            assert_eq!(wake.status().phase, "ready");
+            let id = wake.status().request_id.unwrap();
+            assert!(!wake.take(id).unwrap().is_empty());
+        }
+    }
+    #[test]
+    fn local_blocks_are_bounded_and_scoped_to_the_live_capture() {
+        let wake = isolated();
+        let token = "capture-local-123";
+        wake.start_manual(token, 60).unwrap();
+        let send = |id: &str| wake.local_audio(id, vec![0.; 1280]).unwrap();
+        assert!(!send(token));
+        wake.inner.lock().unwrap().local_input = Some(LocalInput {
+            blocks: Default::default(),
+            last: Instant::now(),
+        });
+        assert!(!send("capture-local-456"));
+        assert!(wake.local_audio(token, vec![f32::NAN; 1280]).is_err());
+        assert!(wake.local_audio(token, vec![0.; 1279]).is_err());
+        for _ in 0..8 {
+            assert!(send(token));
+        }
+        assert!(wake.local_audio(token, vec![0.; 1280]).is_err());
+        wake.cancel_capture(token).unwrap();
+        assert!(!send(token));
+        assert!(wake.inner.lock().unwrap().local_input.is_none());
     }
     #[test]
     fn update_release_waits_for_worker_ack_and_failed_install_requires_fresh_lease() {

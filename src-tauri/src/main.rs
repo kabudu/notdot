@@ -404,8 +404,11 @@ async fn report_visual(state: State<'_, Arc<AppState>>, report: Value) -> Result
         "accepted_to_synthesis_ms": timing["accepted_to_synthesis_ms"].as_u64(),
         "answer_ms": timing["answer_ms"].as_u64(),
         "synthesis_ms": timing["synthesis_ms"].as_u64(),
+        "clip_setup_ms": timing["clip_setup_ms"].as_u64(),
+        "interrupt_setup_ms": timing["interrupt_setup_ms"].as_u64(),
+        "player_ms": timing["player_ms"].as_u64(),
         "playback_startup_ms": timing["playback_startup_ms"].as_u64()
-    },"playback":playback,"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
+    },"playback":playback,"mode":mode,"rms":rms,"reduced":report["reduced"].as_bool().unwrap_or(false),"metered":report["metered"].as_bool().unwrap_or(false),"frames":report["frames"].as_u64().unwrap_or(0),"timestamp_ms":timestamp,"goodbye_events":report["goodbye_events"].as_u64().unwrap_or(0),"capture_feedback_events":report["capture_feedback_events"].as_u64().unwrap_or(0)});
     if mode == "speaking" {
         log.peak_speaking_rms = log.peak_speaking_rms.max(rms);
     }
@@ -887,6 +890,18 @@ fn capture_status(state: State<'_, Arc<AppState>>) -> wake::Status {
     state.wake.status()
 }
 #[tauri::command]
+fn local_capture_audio(
+    window: tauri::WebviewWindow,
+    state: State<'_, Arc<AppState>>,
+    token: String,
+    samples: Vec<f32>,
+) -> Result<bool, String> {
+    if !local_mode() || window.label() != "main" {
+        return Ok(false);
+    }
+    state.wake.local_audio(&token, samples)
+}
+#[tauri::command]
 async fn start_capture(
     window: tauri::WebviewWindow,
     state: State<'_, Arc<AppState>>,
@@ -949,7 +964,17 @@ async fn start_capture(
             .wake
             .start_followup(&token, s.settings.followup_seconds)
     } else {
-        state.wake.start_manual(&token, limit)
+        state.wake.start_manual(&token, limit)?;
+        #[cfg(debug_assertions)]
+        if local_mode()
+            && limit == 60
+            && token.starts_with("capture-")
+            && let Ok(session) = state.direct.try_lock()
+            && let Some(session) = session.as_ref()
+        {
+            session.prepare_local_capture();
+        }
+        Ok(())
     }
 }
 #[tauri::command]
@@ -3124,6 +3149,7 @@ fn main() {
             wake_activity,
             capture_status,
             start_capture,
+            local_capture_audio,
             finish_capture,
             cancel_capture,
             transcribe_wake,

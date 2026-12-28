@@ -9,7 +9,7 @@
   const localVoice=location.hash==='#local-voice';
   if(localVoice){
     Object.assign(state,{connected_mode:true,key_authorized:false});
-    Object.assign(settings,{voice_provider:'local',voice_id:'samantha',voice_name:'Samantha',model:'phi4-mini:latest'});
+    Object.assign(settings,{interrupt_enabled:true,voice_provider:'local',voice_id:'samantha',voice_name:'Samantha',model:'phi4-mini:latest'});
   }
   const speakerCallbacks = [];
   const people={mode:"open",active_profile:"owner",people:[{id:"owner",role:"owner",name:"Me",needs_name:true,voice_enrolled:false,shared_chats:[]}],removed_chats:{archived:0,pending:0},self_removal:null};
@@ -31,7 +31,7 @@
   function emit(phase,token) {for (const cb of callbacks) cb({payload:{phase,token}});}
   class Node {connect(){return this;} disconnect(){} getByteTimeDomainData(a){a.fill(128);} }
   const parameter = () => ({value:0,cancelScheduledValues(){},setValueAtTime(){},linearRampToValueAtTime(){}});
-  class Context {constructor(){this.state='running';this.destination=new Node();}get currentTime(){return performance.now()/1000;}resume(){return Promise.resolve();}createGain(){return Object.assign(new Node(),{gain:parameter()});}createAnalyser(){return Object.assign(new Node(),{fftSize:256,frequencyBinCount:128});}createMediaElementSource(){record('output-graph');return new Node();}createOscillator(){return Object.assign(new Node(),{frequency:parameter(),start(){},stop(){}});} }
+  class Context {constructor(){this.state='running';this.destination=new Node();}get currentTime(){return performance.now()/1000;}resume(){return Promise.resolve();}createGain(){return Object.assign(new Node(),{gain:parameter()});}createAnalyser(){return Object.assign(new Node(),{fftSize:256,frequencyBinCount:128});}createMediaElementSource(){record('output-graph');return new Node();}createOscillator(){return Object.assign(new Node(),{frequency:{...parameter(),linearRampToValueAtTime(hz){if(hz===880)record("followup-tone");}},start(){},stop(){}});} }
   // A media element model: one clip per source, remaining time kept across
   // pause/resume, and a source change while playing is recorded as an override.
   // Clip ids come from the blob size (see `clip` below), so order is checkable.
@@ -54,18 +54,18 @@
   if(navigator.mediaDevices) navigator.mediaDevices.getUserMedia=()=>Promise.reject(Error('Microphone forbidden in silent harness'));
   // Interruption scenarios: a fake echo-cancelled track and worklet. Detections
   // are injected after "capture" and are SYNTHETIC, not acoustic evidence.
-  const interruptMode=location.hash.startsWith('#interrupt')||location.hash==='#speech-stream';
+  const interruptMode=localVoice||location.hash.startsWith('#interrupt')||location.hash==='#speech-stream';
   let fakeAec=location.hash!=='#interrupt-unsupported',injectDetection=false,interruptResult=null,interruptPending=null,micTracks=0,sessions=0;
   // WebKit keeps calling its own getUserMedia through the real MediaDevices
   // object even when the method is shadowed, so replace the object itself.
   if(interruptMode&&navigator.mediaDevices)Object.defineProperty(navigator,'mediaDevices',{configurable:true,value:{}});
   if(interruptMode&&navigator.mediaDevices){
     navigator.mediaDevices.getSupportedConstraints=()=>({echoCancellation:true});
-    navigator.mediaDevices.getUserMedia=async c=>{record('mic-request');const ec=c&&c.audio&&c.audio.echoCancellation;if(window.gumDelay)await sleep(window.gumDelay);micTracks++;record('mic-open',{ec,listen:!!(c&&c.audio&&c.audio.noiseSuppression)});const track={stopped:false,getSettings:()=>({echoCancellation:fakeAec&&ec===true}),stop(){if(!this.stopped){this.stopped=true;micTracks--;record('mic-stop');}}};return {getAudioTracks:()=>[track],getTracks:()=>[track]};};
+    navigator.mediaDevices.getUserMedia=async c=>{record('mic-request',{agc:c.audio.autoGainControl});const ec=c&&c.audio&&c.audio.echoCancellation;if(window.gumDelay)await sleep(window.gumDelay);micTracks++;record('mic-open',{ec,listen:!!(c&&c.audio&&c.audio.noiseSuppression)});const track={stopped:false,getSettings:()=>({echoCancellation:fakeAec&&ec===true}),stop(){if(!this.stopped){this.stopped=true;micTracks--;record('mic-stop');}}};return {getAudioTracks:()=>[track],getTracks:()=>[track]};};
   }
   Context.prototype.audioWorklet={addModule:async()=>{record('worklet');if(location.hash==='#interrupt-start-failure')throw Error('Worklet unavailable');}};
   Context.prototype.createMediaStreamSource=function(){return new Node();};
-  Context.prototype.close=async function(){this.state='closed';record('context-closed');};
+  Context.prototype.close=async function(){if(localVoice)await sleep(850);this.state='closed';record('context-closed');};
   window.AudioWorkletNode=class extends Node{constructor(){super();this.port={onmessage:null};this.iv=setInterval(()=>{if(this.port.onmessage)this.port.onmessage({data:new Float32Array(1280)});},80);}disconnect(){clearInterval(this.iv);}};
   // Valid silent WAV, decoded through the normal UI path but played only by Audio above.
   const wav=new Uint8Array(46),v=new DataView(wav.buffer),put=(n,s)=>[...s].forEach((c,i)=>wav[n+i]=c.charCodeAt(0));
@@ -106,10 +106,15 @@
     if(cmd==='capture_status') return copy(state.wake);
     if(localVoice&&cmd==='voice_providers')return [{id:'local',name:'On this Mac',streaming_transcription:true}];
     if(cmd==='voice_providers') return [{id:'elevenlabs',name:'ElevenLabs',streaming_transcription:true}];
-    if(cmd==='report_visual'){record('visual',{mode:args.report.mode,timing:args.report.reply_timing});return null;}
+    if(cmd==='report_visual'){record('visual',{mode:args.report.mode,timing:args.report.reply_timing,goodbyes:args.report.goodbye_events});return null;}
     if(cmd==='wake_activity'){record('lease',{ready:args.ready});return null;}
     if(cmd==='model_catalog')return [{model:'gpt-6.1-terra',displayName:'Terra',supportedReasoningEfforts:[{reasoningEffort:'medium',description:'Medium'}]}];
     if(cmd==='voice_catalog')return {voices:[{id:'synthetic',name:'Synthetic',description:'Test adapter'}],next_cursor:null};
+    if(cmd==='local_capture_audio'){
+      if(state.wake.phase!=='capturing'||state.wake.capture_token!==args.token)return false;
+      record('local-frame',{size:args.samples.length,token:args.token});
+      return true;
+    }
     if(cmd==='interrupt_permission'){record('interrupt-permission');return null;}
     if(cmd==='interrupt_support'){record('interrupt-support',{ok:args.echoCancellation,detail:args.detail});return null;}
     if(cmd==='interrupt_begin'){if(args.turn!==state.speech.turn)throw Error('That reply is no longer speaking');sessions++;record('interrupt-begin',{turn:args.turn});return 'session-'+sessions;}
@@ -140,7 +145,7 @@
     }
     if(cmd==='send_message'){
       turn++;const id='turn-'+turn;record('message',{text:args.text});state.phase='thinking';state.speech={turn:id,text:'The first sentence.',done:false,failed:false};
-      later(1200,()=>{if(state.speech.turn===id){state.speech={turn:id,text:'The first sentence. The second sentence.',done:true,failed:false};state.phase='idle';record('model-done');}});
+      later(localVoice?300:1200,()=>{if(state.speech.turn===id){state.speech={turn:id,text:'The first sentence. The second sentence.',done:true,failed:false};state.phase='idle';record('model-done');}});
       return id;
     }
     if(cmd==='settings_question'){const p=settingsProposals.get(args.id);if(!p || p.offered || p.cancelled)throw Error('Settings check expired');p.offered=true;state.settings_pending=null;record('settings-question',{id:args.id});return 'Change the requested settings? Say yes, please change those settings.';}
@@ -189,13 +194,33 @@
         await clean();
         const messages=count('message'),captures=count('capture');
         await initial();await nextWindow();
+        await until(()=>count('local-frame')>0);
+        ok('same echo-cancelled input on follow-up',count('mic-open')===1&&micTracks===1&&count('context-closed')===0);
+        ok('only 80ms blocks for current capture',log.filter(e=>e.event==='local-frame').every(e=>e.size===1280&&e.token.startsWith('capture-local-')));
+        ok('interruption leaves input gain alone',log.some(e=>e.event==='mic-request'&&e.agc===false));
+        ok('rising cue only on follow-up',count('followup-tone')===1);
         ok('local tap uses native capture and opens a follow-up',count('capture')===captures+2);
         submit('Half eight.');await until(()=>count('message')===messages+2);
         await nextWindow();submit('That’s all.');await sleep(1500);
+        ok('one input for three turns, released on goodbye',count('mic-open')===1&&micTracks===0);
+        ok('goodbye is recorded separately from silence',log.some(e=>e.event==='visual'&&e.goodbyes===1));
         ok('local stop closes without a model request',count('message')===messages+2&&count('capture')===captures+3);
         await clean();await initial();await nextWindow();
         await until(()=>state.wake.phase==='paused',5000);await sleep(800);
+        ok('silent worklet does not impose an 800ms wait',log.some(e=>e.timing?.interrupt_setup_ms!=null&&e.timing.interrupt_setup_ms<500));
+        ok('one rising cue per follow-up',count('followup-tone')===3);
+        ok('silence releases the microphone',micTracks===0);
         ok('silence stays closed',count('message')===messages+3&&count('capture')===captures+5);
+        ok('silence does not increment goodbye count',log.filter(e=>e.event==='visual').at(-1)?.goodbyes===1);
+        await clean();await initial();await nextWindow();submit("That's all. Thanks.");await sleep(1500);
+        ok('polite close does not start another turn',count('message')===messages+4&&count('capture')===captures+7&&log.some(e=>e.event==='visual'&&e.goodbyes===2));
+        for(const reason of ['escape','mute']){
+          await clean();const frames=count('local-frame');orbClick();
+          await until(()=>count('local-frame')>frames);
+          if(reason==='escape')pressEscape();else settings.microphone_muted=true;
+          await until(()=>micTracks===0);
+          ok(reason+' releases shared input without sending a turn',count('message')===messages+4);
+        }
         output.textContent=JSON.stringify({status:'passed',passed});return;
       }
       if(location.hash==='#session-retry'){

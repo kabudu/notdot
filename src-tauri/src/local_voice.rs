@@ -35,7 +35,7 @@ pub(crate) fn invalid() -> VoiceError {
 pub struct LocalVoice {
     path: PathBuf,
     rate: u32,
-    pcm: Zeroizing<Vec<f32>>,
+    pcm: Zeroizing<Vec<u8>>,
     stats: StreamStats,
 }
 
@@ -147,34 +147,39 @@ impl StreamingTranscriber for LocalVoice {
     async fn send(&mut self, pcm: &[u8]) -> Result<(), VoiceError> {
         if !(8000..=192000).contains(&self.rate)
             || !pcm.len().is_multiple_of(2)
-            || self.pcm.len() + pcm.len() / 2 > 4_000_000
+            || self.pcm.len().saturating_add(pcm.len()) > 8_000_000
         {
             return Err(invalid());
         }
-        self.pcm.extend(
-            pcm.chunks_exact(2)
-                .map(|x| f32::from(i16::from_le_bytes([x[0], x[1]])) / 32768.),
-        );
+        // MLX consumes the microphone's original little-endian PCM directly.
+        self.pcm.extend_from_slice(pcm);
         self.stats.audio_chunks += 1;
         Ok(())
     }
     async fn commit(&mut self) -> Result<String, VoiceError> {
-        let (path, rate, samples) = (self.path.clone(), self.rate, std::mem::take(&mut self.pcm));
+        let (path, rate, pcm) = (self.path.clone(), self.rate, std::mem::take(&mut self.pcm));
         let (text, uncertain) = if crate::qa_mlx::root().is_some() {
-            if !samples.iter().any(|x| x.abs() > 0.0001) {
+            if !pcm
+                .chunks_exact(2)
+                .any(|x| i16::from_le_bytes([x[0], x[1]]).unsigned_abs() >= 4)
+            {
                 return Err(VoiceError::new(VoiceErrorKind::NoSpeech, "No speech heard"));
             }
-            let pcm = Zeroizing::new(
-                samples
-                    .iter()
-                    .flat_map(|x| ((*x * 32768.) as i16).to_le_bytes())
-                    .collect::<Vec<_>>(),
-            );
-            crate::qa_mlx::decode(rate, &pcm).await?
+            let start = std::time::Instant::now();
+            let result = crate::qa_mlx::decode(rate, &pcm).await;
+            self.stats.local_decode_ms = Some(start.elapsed().as_millis() as u64);
+            result?
         } else {
-            tokio::task::spawn_blocking(move || decode(path, rate, samples))
-                .await
-                .map_err(|_| invalid())??
+            tokio::task::spawn_blocking(move || {
+                let samples = Zeroizing::new(
+                    pcm.chunks_exact(2)
+                        .map(|x| f32::from(i16::from_le_bytes([x[0], x[1]])) / 32768.)
+                        .collect(),
+                );
+                decode(path, rate, samples)
+            })
+            .await
+            .map_err(|_| invalid())??
         };
         self.stats.uncertain = uncertain;
         self.stats.committed_segments += 1;

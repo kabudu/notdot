@@ -66,6 +66,51 @@ async fn check(http: &reqwest::Client) -> Result<(), &'static str> {
     }
     Ok(())
 }
+// Use only the synthetic clip, never a previous microphone buffer.
+static WARM_CLIP: std::sync::OnceLock<(u32, Vec<u8>)> = std::sync::OnceLock::new();
+static LAST_ACTIVE: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+static WARMING: Mutex<()> = Mutex::const_new(());
+fn touch(now: std::time::Instant, last: &mut Option<std::time::Instant>) -> bool {
+    last.replace(now)
+        .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_secs(10))
+}
+
+async fn load_model(http: &reqwest::Client) -> Result<(), &'static str> {
+    let res = http.post(URL)
+        .json(&json!({"model": MODEL, "messages": [], "options":{"num_ctx":4096}, "keep_alive":"5m", "stream":false}))
+        .send().await.map_err(|_| OFFLINE)?;
+    res.error_for_status().map_err(|_| OFFLINE)?;
+    Ok(())
+}
+
+pub fn prepare_capture(http: reqwest::Client) {
+    if !touch(
+        std::time::Instant::now(),
+        &mut LAST_ACTIVE.lock().expect("local activity"),
+    ) {
+        return;
+    }
+    let Ok(guard) = WARMING.try_lock() else {
+        return;
+    };
+    // Overlap paging after idle with the user's question. Never prime on a
+    // follow-up or interruption and never place a synthetic turn in history.
+    tokio::spawn(async move {
+        let _guard = guard;
+        let prime = async {
+            if check(&http).await.is_ok() {
+                let _ = load_model(&http).await;
+            }
+        };
+        let recognise = async {
+            if let Some((rate, pcm)) = WARM_CLIP.get() {
+                let _ = crate::qa_mlx::decode(*rate, pcm).await;
+            }
+        };
+        tokio::join!(prime, recognise);
+    });
+}
+
 pub async fn connect() -> Result<reqwest::Client, String> {
     let http = reqwest::Client::builder()
         .no_proxy()
@@ -79,11 +124,16 @@ pub async fn connect() -> Result<reqwest::Client, String> {
         return Err("Check this Mac’s local Whisper installation and reconnect.".into());
     }
     // Exercise the voice without playing anything, and load the model without user data.
-    speech("Ready.").await?;
-    let res=http.post(URL).json(&json!({"model":MODEL,"messages":[],"options":{"num_ctx":4096},"keep_alive":"5m","stream":false})).send().await.map_err(|_|OFFLINE)?;
-    if !res.status().is_success() {
-        return Err(OFFLINE.into());
-    }
+    // A silent buffer alone does not exercise the spoken-token decoder.
+    // Run this once per connection, never while capturing the user's turn.
+    let (rate, pcm) = synthetic_pcm("Ready to listen.").await?;
+    let _ = crate::qa_mlx::decode(rate, &pcm).await;
+    let _ = WARM_CLIP.set((rate, pcm));
+    load_model(&http).await?;
+    touch(
+        std::time::Instant::now(),
+        &mut LAST_ACTIVE.lock().expect("local activity"),
+    );
     Ok(http)
 }
 
@@ -120,6 +170,10 @@ pub async fn stream(
     mut messages: Vec<Value>,
     mut emit: impl FnMut(&str) -> bool,
 ) -> Result<String, &'static str> {
+    touch(
+        std::time::Instant::now(),
+        &mut LAST_ACTIVE.lock().expect("local activity"),
+    );
     check(http).await?;
     messages.insert(0, json!({"role":"system","content":instructions}));
     let mut res=http.post(URL).json(&json!({"model":MODEL,"messages":messages,"stream":true,"options":{"num_ctx":4096,"temperature":0,"num_predict":768},"keep_alive":"5m"})).send().await.map_err(|_|OFFLINE)?;
@@ -251,6 +305,22 @@ pub async fn speech(text: &str) -> Result<notdot_voice::AudioClip, &'static str>
     Ok(clip)
 }
 
+async fn synthetic_pcm(question: &str) -> Result<(u32, Vec<u8>), &'static str> {
+    let input = speech(question).await?;
+    let (rate, pcm) = {
+        let mut wav = hound::WavReader::new(Cursor::new(input.bytes)).map_err(|_| SPEECH)?;
+        let pcm = wav
+            .samples::<i16>()
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|_| SPEECH)?
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        (wav.spec().sample_rate, pcm)
+    };
+    Ok((rate, pcm))
+}
+
 // Synthetic-only acceptance path in the packaged binary. No microphone or speaker.
 pub async fn probe() -> Result<(), String> {
     timeout(Duration::from_secs(150), probe_turns())
@@ -284,18 +354,19 @@ async fn probe_turns() -> Result<(), String> {
         ("What is eight plus six?", "14", "fourteen"),
         ("Now add one to that.", "15", "fifteen"),
     ] {
-        let input = speech(question).await?;
-        let (rate, pcm) = {
-            let mut wav = hound::WavReader::new(Cursor::new(input.bytes)).map_err(|_| SPEECH)?;
-            let pcm = wav
-                .samples::<i16>()
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|_| SPEECH)?
-                .into_iter()
-                .flat_map(i16::to_le_bytes)
-                .collect::<Vec<_>>();
-            (wav.spec().sample_rate, pcm)
-        };
+        let (rate, pcm) = synthetic_pcm(question).await?;
+        if expected == "14"
+            && let Ok(mode) = std::env::var("NOTDOT_QA_IDLE_PROBE")
+            && matches!(mode.as_str(), "baseline" | "prepare")
+        {
+            // Matched silent comparison. Allow 3.24 seconds
+            // to ask the first question. No microphone is opened by this probe.
+            tokio::time::sleep(Duration::from_secs(46)).await;
+            if mode == "prepare" {
+                session.prepare_local_capture();
+            }
+            tokio::time::sleep(Duration::from_millis(3240)).await;
+        }
         let start = std::time::Instant::now();
         let (text, _) = crate::qa_mlx::decode(rate, &pcm)
             .await
@@ -346,6 +417,15 @@ async fn probe_turns() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_preparation_skips_active_conversations() {
+        let mut last = None;
+        let start = std::time::Instant::now();
+        assert!(touch(start, &mut last));
+        assert!(!touch(start + Duration::from_secs(5), &mut last));
+        assert!(!touch(start + Duration::from_secs(12), &mut last));
+        assert!(touch(start + Duration::from_secs(22), &mut last));
+    }
     #[test]
     fn reject_unverified_model_and_empty_catalog() {
         assert!(!allowed(&json!({})));

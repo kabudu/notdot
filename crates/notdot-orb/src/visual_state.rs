@@ -306,6 +306,14 @@ impl ListeningCue {
             self.active = true;
             self.elapsed = 0.;
         }
+        if mode == Mode::Followup {
+            // Hold the core lit for the full listening window, even on light desktops.
+            if reduced {
+                return 0.46;
+            }
+            let fade = (1. - self.elapsed / 1.6).clamp(0., 1.);
+            return 0.38 + fade * 0.45 + (self.elapsed * 3.).sin() * 0.04;
+        }
         if reduced {
             return 0.24;
         }
@@ -327,6 +335,16 @@ mod listening_cue_tests {
         assert!((0.15..0.21).contains(&settled));
         assert_eq!(cue.advance(Mode::Speaking, 0.033, false), 0.);
         assert!(cue.advance(Mode::Followup, 0.033, false) > 0.65);
+    }
+    #[test]
+    fn followup_stays_distinct_until_timeout() {
+        let mut cue = ListeningCue::default();
+        assert!(cue.advance(Mode::Followup, 0.03, false) > 0.8);
+        for _ in 0..240 {
+            assert!(cue.advance(Mode::Followup, 0.033, false) > 0.33);
+            assert_eq!(cue.advance(Mode::Followup, 0., true), 0.46);
+        }
+        assert_eq!(cue.advance(Mode::Idle, 0.03, false), 0.);
     }
     #[test]
     fn reduced_motion_is_steady_and_ends_with_listening() {
