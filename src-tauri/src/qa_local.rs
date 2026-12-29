@@ -104,7 +104,7 @@ pub fn prepare_capture(http: reqwest::Client) {
         };
         let recognise = async {
             if let Some((rate, pcm)) = WARM_CLIP.get() {
-                let _ = crate::qa_mlx::decode(*rate, pcm).await;
+                let _ = crate::local_voice::decode_clip(*rate, pcm).await;
             }
         };
         tokio::join!(prime, recognise);
@@ -119,15 +119,15 @@ pub async fn connect() -> Result<reqwest::Client, String> {
         .build()
         .map_err(|_| OFFLINE)?;
     check(&http).await?;
-    crate::qa_mlx::warm().await;
-    if !crate::qa_mlx::ready() {
-        return Err("Check this Mac’s local Whisper installation and reconnect.".into());
+    crate::local_voice::warm().await;
+    if !crate::local_voice::ready() {
+        return Err("Check this Mac’s local recognition model and reconnect.".into());
     }
     // Exercise the voice without playing anything, and load the model without user data.
     // A silent buffer alone does not exercise the spoken-token decoder.
     // Run this once per connection, never while capturing the user's turn.
     let (rate, pcm) = synthetic_pcm("Ready to listen.").await?;
-    let _ = crate::qa_mlx::decode(rate, &pcm).await;
+    let _ = crate::local_voice::decode_clip(rate, &pcm).await;
     let _ = WARM_CLIP.set((rate, pcm));
     load_model(&http).await?;
     touch(
@@ -368,7 +368,7 @@ async fn probe_turns() -> Result<(), String> {
             tokio::time::sleep(Duration::from_millis(3240)).await;
         }
         let start = std::time::Instant::now();
-        let (text, _) = crate::qa_mlx::decode(rate, &pcm)
+        let (text, _) = crate::local_voice::decode_clip(rate, &pcm)
             .await
             .map_err(|e| e.to_string())?;
         let recognition = start.elapsed().as_millis();

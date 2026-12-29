@@ -27,7 +27,7 @@ fn connected_mode() -> bool {
 fn recognition_ready(state: &AppState, s: &Snapshot) -> bool {
     #[cfg(debug_assertions)]
     if connected_mode() {
-        return qa_mlx::ready();
+        return local_voice::ready();
     }
     state.credentials.cached(s.settings.transcription_id())
 }
@@ -48,6 +48,8 @@ mod profile_access;
 mod profile_context;
 #[cfg(debug_assertions)]
 mod qa_mlx;
+#[cfg(debug_assertions)]
+mod qa_tiny;
 mod quota;
 mod reset;
 mod speakers;
@@ -599,11 +601,13 @@ async fn snapshot(
         report["direct_ready"] = json!(state.direct.lock().await.is_some());
         report["direct_chatgpt"] = json!(connected_mode() && !local_mode());
         report["local_pipeline"] = json!(local_mode());
+        report["tinyasr_ready"] = json!(qa_tiny::ready());
         report["mlx_ready"] = json!(qa_mlx::ready());
         report["local_whisper_requested"] = json!(
             !snapshot.settings.codex_voice
                 && (qa_mlx::root().is_some()
-                    || std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").is_some())
+                    || (qa_tiny::root().is_none()
+                        && std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").is_some()))
         );
         let _ = std::fs::write(
             dir.join("voice-stream-status.json"),
@@ -622,7 +626,7 @@ async fn snapshot(
     {
         let diagnostic = serde_json::json!({"wake": &snapshot.wake,
             "phase": &snapshot.phase, "key_configured": snapshot.key_configured,
-            "key_checking": snapshot.key_checking,"stt_ready":snapshot.stt_ready,"stt_provider":if connected_mode() {"mlx_whisper"} else {snapshot.settings.stt_provider.as_str()}});
+            "key_checking": snapshot.key_checking,"stt_ready":snapshot.stt_ready,"stt_provider":if connected_mode() {local_voice::provider()} else {snapshot.settings.stt_provider.as_str()}});
         let _ = std::fs::write(dir.join("wake-diagnostics.json"), diagnostic.to_string());
     }
 
@@ -1507,14 +1511,15 @@ async fn connect(state: Arc<AppState>, allow_interrupt: bool) -> Result<(), Stri
             return Err("Only the owner can use this voice mode in this test.".into());
         }
         if !local_mode()
-            && (qa_mlx::root().is_none()
+            && ((qa_mlx::root().is_none() && qa_tiny::root().is_none())
                 || settings.codex_voice
                 || settings.model != connected::MODEL
                 || settings.effort != "medium"
                 || settings.voice_provider != "elevenlabs")
         {
             return Err(
-                "Connected mode needs local Whisper, Astra 6.3 Medium and ElevenLabs.".into(),
+                "Connected mode needs local speech recognition, Astra 6.3 Medium and ElevenLabs."
+                    .into(),
             );
         }
         if let Some(previous) = state.direct.lock().await.take() {
@@ -3176,8 +3181,8 @@ fn main() {
         ])
         .setup(|app| {
             #[cfg(debug_assertions)]
-            if qa_mlx::root().is_some() && isolated_stt_vault() {
-                tauri::async_runtime::spawn(qa_mlx::warm());
+            if (qa_tiny::root().is_some() || qa_mlx::root().is_some()) && isolated_stt_vault() {
+                tauri::async_runtime::spawn(local_voice::warm());
             }
             if let Err(error) = orb_input::install(app.handle()) {
                 eprintln!(

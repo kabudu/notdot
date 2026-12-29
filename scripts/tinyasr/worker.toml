@@ -1,0 +1,10 @@
+[workspace]
+[package]
+name="notdot-tinyasr"
+version="0.1.0"
+edition="2024"
+publish=false
+[dependencies]
+tinyasr={path="../upstream"}
+rubato={version="=0.16.2",default-features=false}
+sha2="0.10"

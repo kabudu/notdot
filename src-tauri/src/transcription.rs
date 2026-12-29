@@ -20,6 +20,8 @@ use tokio::{
 pub struct Report {
     pub capture: Option<crate::wake::CaptureMetrics>,
     pub local_decode_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_verified: Option<bool>,
     pub mode: String,
     pub sample_rate: u32,
     pub stats_available: bool,
@@ -182,6 +184,10 @@ impl Streaming {
             .into();
             if let Some(stats) = result.stats {
                 report.local_decode_ms = stats.local_decode_ms;
+                report.local_verified = stats.local_verified;
+                report.first_audio_ms = stats.first_audio_ms;
+                report.first_partial_ms = stats.first_partial_ms;
+                report.partial_events = stats.partial_events;
                 report.audio_chunks = stats.audio_chunks;
                 report.committed_segments = stats.committed_segments;
             }
@@ -518,7 +524,8 @@ async fn run(
         && let Some(path) = crate::local_voice::model()
         && local_owner_request(&state, &token, &identity).await
     {
-        let mut voice = crate::local_voice::LocalVoice::new(path, rate);
+        let mut voice =
+            crate::local_voice::LocalVoice::for_turn(path, rate, token.starts_with("interrupt-"));
         let mut result = process_stream(&mut voice, rate, input, prelude, &valid).await;
         let snapshot = state.snapshot.lock().await;
         if !valid() || snapshot.settings.codex_voice || snapshot.settings.microphone_muted {
@@ -1168,10 +1175,8 @@ mod tests {
                 report["mode"],
                 if failed {
                     "local_failed"
-                } else if crate::qa_mlx::root().is_some() {
-                    "mlx_whisper"
                 } else {
-                    "local_whisper"
+                    crate::local_voice::provider()
                 }
             );
             assert!(!report.to_string().contains("private"));

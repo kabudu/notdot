@@ -1,11 +1,24 @@
 #!/bin/sh
-# From the repo root, with an existing trusted MLX environment. No model downloads.
+# From the repo root, with a trusted local recognition worker. No model downloads.
 set -eu
 test "$(uname -sm)" = "Darwin arm64" || { echo "Requires Apple Silicon macOS." >&2; exit 1; }
-: "${NOTDOT_QA_MLX_DIR:?Set the absolute path to the trusted QA MLX directory}"
-case "$NOTDOT_QA_MLX_DIR" in /*) ;; *) echo "Use an absolute MLX path." >&2; exit 1;; esac
-test -x "$NOTDOT_QA_MLX_DIR/env/bin/python" && test -f "$NOTDOT_QA_MLX_DIR/base.en/weights.npz" ||
-  { echo "Missing MLX environment or model." >&2; exit 1; }
+if test -n "${NOTDOT_QA_TINYASR_DIR:-}"; then
+  provider=NOTDOT_QA_TINYASR_DIR
+  dir=$NOTDOT_QA_TINYASR_DIR
+  test -x "$dir/notdot-tinyasr" && test -f "$dir/en-ru-uk.tzf" && test -f "$dir/silero_vad.onnx" ||
+    { echo "Run scripts/tinyasr/prepare.sh first." >&2; exit 1; }
+else
+  provider=NOTDOT_QA_MLX_DIR
+  dir=${NOTDOT_QA_MLX_DIR:?Set a trusted QA recognition directory}
+  test -x "$dir/env/bin/python" && test -f "$dir/base.en/weights.npz" ||
+    { echo "Missing MLX environment or model." >&2; exit 1; }
+fi
+if test -n "${NOTDOT_QA_TINYASR_DIR:-}" && test -n "${NOTDOT_QA_MLX_DIR:-}"; then
+  case "$NOTDOT_QA_MLX_DIR" in /*) ;; *) echo "Use an absolute MLX path." >&2; exit 1;; esac
+  test -x "$NOTDOT_QA_MLX_DIR/env/bin/python" && test -f "$NOTDOT_QA_MLX_DIR/base.en/weights.npz" ||
+    { echo "Hybrid recognition requires an MLX installation." >&2; exit 1; }
+fi
+case "$dir" in /*) ;; *) echo "Use an absolute path." >&2; exit 1;; esac
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/.local/local-voice-qa/target}"
 cargo tauri build --ci --debug --bundles app --config src-tauri/tauri.local-qa.conf.json \
   --config '{"build":{"beforeBuildCommand":"trunk build --release --dist .local/local-voice-qa/frontend","frontendDist":"../.local/local-voice-qa/frontend"}}' -- --locked
@@ -14,7 +27,10 @@ plist="$app/Contents/Info.plist"
 test "$(plutil -extract CFBundleIdentifier raw "$plist")" = com.kabudu.notdot.localqa
 # Machine-local QA bundle only. The runtime path is never written to a tracked file.
 plutil -insert LSEnvironment -dictionary "$plist"
-plutil -insert LSEnvironment.NOTDOT_QA_MLX_DIR -string "$NOTDOT_QA_MLX_DIR" "$plist"
+plutil -insert "LSEnvironment.$provider" -string "$dir" "$plist"
+if test "$provider" = NOTDOT_QA_TINYASR_DIR && test -n "${NOTDOT_QA_MLX_DIR:-}"; then
+  plutil -insert LSEnvironment.NOTDOT_QA_MLX_DIR -string "$NOTDOT_QA_MLX_DIR" "$plist"
+fi
 swiftc scripts/qa_local_speech.swift -o "$app/Contents/MacOS/notdot-local-speech"
 codesign --force -s - "$app/Contents/MacOS/notdot-local-speech"
 codesign --force -s - --entitlements src-tauri/Entitlements.plist "$app"

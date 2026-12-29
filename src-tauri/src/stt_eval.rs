@@ -29,7 +29,8 @@ pub async fn run(path: PathBuf) -> Result<(), String> {
     let settings = Settings::load(&dir.join("settings.json"))?;
     let local = crate::local_voice::model();
     if local.is_none()
-        && (crate::qa_mlx::root().is_some()
+        && (crate::qa_tiny::root().is_some()
+            || crate::qa_mlx::root().is_some()
             || std::env::var_os("NOTDOT_QA_WHISPER_BASE_EN").is_some())
     {
         return Err("Local evaluation requires the QA app.".into());

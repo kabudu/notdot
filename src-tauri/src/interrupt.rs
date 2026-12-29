@@ -844,7 +844,7 @@ pub enum Outcome {
     /// A new request or correction.
     Request(String),
 }
-fn words(text: &str) -> Vec<String> {
+pub(crate) fn words(text: &str) -> Vec<String> {
     // Normalise curly apostrophes before splitting: "that’s all" is one phrase.
     text.replace(['’', '‘'], "'")
         .split(|c: char| !c.is_alphanumeric() && c != '\'')

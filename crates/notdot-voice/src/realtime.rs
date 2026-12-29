@@ -22,6 +22,9 @@ use tokio_tungstenite::{
 pub struct StreamStats {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_decode_ms: Option<u64>,
+    /// Hybrid interruption only. True when local Whisper supplied the final words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_verified: Option<bool>,
     pub audio_chunks: u64,
     pub partial_events: u64,
     pub committed_segments: u64,

@@ -8,7 +8,8 @@ const flush = async () => { for (let n = 0; n < 15; n++) await Promise.resolve()
 function fixture() {
   const requests = [], contexts = [], timers = [], nodes = [];
   const box = {
-    window: { __TAURI__: { core: { invoke: async () => box.invokeResult || false } } },
+    performance, clearTimeout,
+    window: { addEventListener: (name, fn) => { box[name] = fn; }, __TAURI__: { core: { invoke: async () => box.invokeResult || false } } },
     navigator: { mediaDevices: { getSupportedConstraints: () => ({ echoCancellation: true }), getUserMedia: () => { const d = deferred(); requests.push(d); return d.promise; } } },
     setTimeout: fn => { timers.push(fn); return timers.length; },
     AudioWorkletNode: class { constructor() { this.port = {}; nodes.push(this); } disconnect() {} },
@@ -164,7 +165,24 @@ function fixture() {
   pending.resolve(true); f.contexts[0].closed.resolve(); await flush();
   assert.equal(hits,0,'a stale packet must never trigger an interruption');
 }
-console.log('Interruption lifecycle: 11 regression scenarios passed');
+{
+  const f = fixture(), stream = f.stream();
+  const opening = f.box.openInput();
+  await flush();
+  f.requests[0].resolve(stream);
+  await opening;
+  f.box.routeInput('question');
+  assert.equal(typeof f.nodes[0].port.onmessage, 'function');
+  await f.box.interruptStart('reply', () => {}, null, false, true);
+  assert.equal(f.requests.length, 1, 'local interruption reuses the microphone');
+  assert.equal(f.nodes.length, 1);
+  f.box.pagehide();
+  assert.equal(stream.track.stopped, true, 'leaving the page releases the shared mic');
+  assert.equal(f.nodes[0].port.onmessage, null);
+  assert.equal(f.box.interruptActive(), false);
+  f.contexts[0].closed.resolve();
+}
+console.log('Interruption lifecycle: 12 regression scenarios passed');
 
 const worklet = readFileSync(new URL('../assets/interrupt-worklet.js',import.meta.url),'utf8');
 function level(rate, hz) {
