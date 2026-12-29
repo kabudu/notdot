@@ -1498,10 +1498,12 @@ fn fixture_root() -> PathBuf {
 #[cfg(test)]
 fn model_fixture_guard() -> std::sync::MutexGuard<'static, ()> {
     static FIXTURES: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+    // This lock only serialises independent fixtures. It contains no model
+    // state. Keep the original panic visible without failing every later test.
     FIXTURES
         .get_or_init(|| Mutex::new(()))
         .lock()
-        .expect("model fixture")
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 #[cfg(test)]
 mod tests {

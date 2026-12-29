@@ -19,6 +19,9 @@ if test -n "${NOTDOT_QA_TINYASR_DIR:-}" && test -n "${NOTDOT_QA_MLX_DIR:-}"; the
     { echo "Hybrid recognition requires an MLX installation." >&2; exit 1; }
 fi
 case "$dir" in /*) ;; *) echo "Use an absolute path." >&2; exit 1;; esac
+# Match the release profile's Mach-O workaround even for debug builds
+# with debug info disabled. Stripped proc macros can fail to load on macOS 27.
+export CARGO_PROFILE_DEV_STRIP=none
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/.local/local-voice-qa/target}"
 cargo tauri build --ci --debug --bundles app --config src-tauri/tauri.local-qa.conf.json \
   --config '{"build":{"beforeBuildCommand":"trunk build --release --dist .local/local-voice-qa/frontend","frontendDist":"../.local/local-voice-qa/frontend"}}' -- --locked
