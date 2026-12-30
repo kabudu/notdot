@@ -601,6 +601,7 @@ async fn snapshot(
         report["direct_ready"] = json!(state.direct.lock().await.is_some());
         report["direct_chatgpt"] = json!(connected_mode() && !local_mode());
         report["local_pipeline"] = json!(local_mode());
+        report["miskal_ready"] = json!(qa_mlx::stop_ready());
         report["tinyasr_ready"] = json!(qa_tiny::ready());
         report["mlx_ready"] = json!(qa_mlx::ready());
         report["local_whisper_requested"] = json!(

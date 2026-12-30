@@ -102,3 +102,52 @@ Each cell gives median milliseconds from the scheduled arrival of the final pack
 The hybrid again made all 24 expected decisions. Four additional “Start” recordings from the stop regression fixtures caused no stops or redirects. These four controls are outside the 72-clip score.
 
 “Actually…” consistently benefited from the fast path. Standalone “Stop” still depended heavily on Whisper, and its timing varied between runs. Keep the hybrid optional until live tests measure how quickly playback actually stops with the microphone, echo cancellation and speech endpoint detection active.
+
+## Optional short-command recognition on Apple Silicon
+
+For an isolated Local QA build with both recognisers above, add [Miskal English](https://huggingface.co/freyavoice/miskal-en). Its separate Python worker uses the existing MLX environment for NumPy. Setup downloads the pinned arm64 wheel and English model into a new private directory. At runtime the worker verifies the local weights and tokenizer and passes the folder directly to Miskal. It needs no provider key or network access.
+
+```sh
+export NOTDOT_QA_MISKAL_DIR="$PWD/.local/miskal-en"
+scripts/tinyasr/prepare_miskal.sh "$NOTDOT_QA_MISKAL_DIR"
+NOTDOT_QA_BUILD_ONLY=1 scripts/build_local_voice_qa.sh
+```
+
+The build checks Miskal before packaging. Build-only mode skips the executable probe. Launch the bundle through Finder or Launch Services when ready, so macOS supplies the paths in its Info.plist. To return to the two-worker setup, unset `NOTDOT_QA_MISKAL_DIR` and rebuild.
+
+Only an interruption of at most two seconds with no TinyASR activity qualifies. Miskal may supply one word, “stop”, after capture finishes and TinyASR either finds no speech or agrees. It cannot supply a replacement request, approve an action or handle an ordinary question. “Actually…” corrections with speech activity keep the usual TinyASR and Whisper processing. A missing or busy Miskal worker leaves the original hybrid available. If the worker times out it is discarded until the next warm-up.
+
+The interruption log's `miskal_stop` field is true when Miskal supplies Stop, false when the check runs and Whisper wins, and absent on the original path. A late worker response can drain its own pipe but cannot publish another result. Only one such race may be in flight. The ordinary speaker and echo checks still apply.
+
+### Comparing short commands
+
+Use the preceding trials manifest. Set `start_dir` to the directory containing the four synthetic “Start” controls, `start0.wav` through `start3.wav`. Run these commands with all three directories exported. Keep the logs private because synthetic transcripts are printed.
+
+```sh
+for seed in 734 527 316; do
+  subset=short
+  if [ "$seed" = 316 ]; then subset=all; fi
+  python3 -B scripts/tinyasr/short_commands.py prepare "$work/trials.json" "$start_dir" "$seed" "$subset" > "$work/$seed.json"
+  NOTDOT_HYBRID_MANIFEST="$work/$seed.json" TAURI_CONFIG="$(cat src-tauri/tauri.local-qa.conf.json)" \
+    cargo test -p notdot --locked -- --ignored --nocapture hybrid_replay > "$work/$seed.log"
+done
+python3 -B scripts/tinyasr/short_commands.py report "$work/734.log" "$work/527.log" "$work/316.log"
+```
+
+The full run adds four conversational “Actually…” clips and four “Start” controls to the 24 interruption clips. The two short runs repeat just “Stop” and “Start”. Each run warms the workers once, randomises the order per clip and feeds packets at recording speed. Timings begin at the scheduled arrival of the last packet and end at the final transcript. They exclude microphone endpoint detection and audible playback changes.
+
+### Apple M4 results with Miskal 0.3.0
+
+Median milliseconds across the three runs, excluding warm-up. Each row counts trials per route. The standalone commands use four different recordings each, repeated three times.
+
+| Phrase | Trials | Original hybrid | Sequential | Concurrent |
+| --- | ---: | ---: | ---: | ---: |
+| Stop | 12 | 142 | 74 | 147 |
+| Start | 12 | 84 | 164 | 121 |
+| Actually… | 8 | 103 | 64 | 85 |
+
+All three routes made the expected decisions on all 48 trials per route, including four “Do not stop” clips and twelve longer stop commands. Miskal supplied nine standalone stops in the sequential run and eight in the concurrent run. All “Actually…” clips stayed on TinyASR. The differences for those questions reflect timing variability. This small synthetic trial cannot establish live response times.
+
+The three-worker QA build uses sequential recognition. When TinyASR reports no interim speech, Miskal checks for Stop while TinyASR finishes. If that check cannot supply Stop, Whisper decodes the buffered clip. Running Whisper concurrently reduced the delay on “Start” but increased variability on “Stop”. The middle half of standalone stop timings spanned 61–100 ms sequentially and 65–229 ms concurrently. The concurrent variant remains available in the replay harness.
+
+A separate 40-clip challenge with four synthetic voices checked the selected default. It continued on eight negated stops, redirected all four “Stop the timer” requests and all sixteen corrections, and continued on eleven of twelve similar words. One “Stock” caused a false stop, also seen with the earlier hybrid. The 39/40 decision score includes transcription errors. Only 35/40 transcripts matched after normalisation. In one correction, “bees” became “these”. Live microphone testing remains necessary.

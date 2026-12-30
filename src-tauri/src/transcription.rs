@@ -22,6 +22,9 @@ pub struct Report {
     pub local_decode_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_verified: Option<bool>,
+    /// Present for short-command checks. True only for a Miskal stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub miskal_stop: Option<bool>,
     pub mode: String,
     pub sample_rate: u32,
     pub stats_available: bool,
@@ -185,6 +188,7 @@ impl Streaming {
             if let Some(stats) = result.stats {
                 report.local_decode_ms = stats.local_decode_ms;
                 report.local_verified = stats.local_verified;
+                report.miskal_stop = stats.miskal_stop;
                 report.first_audio_ms = stats.first_audio_ms;
                 report.first_partial_ms = stats.first_partial_ms;
                 report.partial_events = stats.partial_events;

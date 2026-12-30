@@ -2,6 +2,10 @@
 # From the repo root, with a trusted local recognition worker. No model downloads.
 set -eu
 test "$(uname -sm)" = "Darwin arm64" || { echo "Requires Apple Silicon macOS." >&2; exit 1; }
+if test -n "${NOTDOT_QA_MISKAL_DIR:-}"; then
+  : "${NOTDOT_QA_TINYASR_DIR:?Miskal requires TinyASR}" "${NOTDOT_QA_MLX_DIR:?Miskal requires MLX}"
+  case "$NOTDOT_QA_MISKAL_DIR" in /*) ;; *) echo "Use an absolute Miskal path." >&2; exit 1;; esac
+fi
 if test -n "${NOTDOT_QA_TINYASR_DIR:-}"; then
   provider=NOTDOT_QA_TINYASR_DIR
   dir=$NOTDOT_QA_TINYASR_DIR
@@ -17,6 +21,9 @@ if test -n "${NOTDOT_QA_TINYASR_DIR:-}" && test -n "${NOTDOT_QA_MLX_DIR:-}"; the
   case "$NOTDOT_QA_MLX_DIR" in /*) ;; *) echo "Use an absolute MLX path." >&2; exit 1;; esac
   test -x "$NOTDOT_QA_MLX_DIR/env/bin/python" && test -f "$NOTDOT_QA_MLX_DIR/base.en/weights.npz" ||
     { echo "Hybrid recognition requires an MLX installation." >&2; exit 1; }
+fi
+if test -n "${NOTDOT_QA_MISKAL_DIR:-}"; then
+  "$NOTDOT_QA_MLX_DIR/env/bin/python" -I src-tauri/src/qa_miskal.py "$NOTDOT_QA_MISKAL_DIR" </dev/null
 fi
 case "$dir" in /*) ;; *) echo "Use an absolute path." >&2; exit 1;; esac
 # Match the release profile's Mach-O workaround even for debug builds
@@ -34,8 +41,13 @@ plutil -insert "LSEnvironment.$provider" -string "$dir" "$plist"
 if test "$provider" = NOTDOT_QA_TINYASR_DIR && test -n "${NOTDOT_QA_MLX_DIR:-}"; then
   plutil -insert LSEnvironment.NOTDOT_QA_MLX_DIR -string "$NOTDOT_QA_MLX_DIR" "$plist"
 fi
+if test -n "${NOTDOT_QA_MISKAL_DIR:-}"; then
+  plutil -insert LSEnvironment.NOTDOT_QA_MISKAL_DIR -string "$NOTDOT_QA_MISKAL_DIR" "$plist"
+fi
 swiftc scripts/qa_local_speech.swift -o "$app/Contents/MacOS/notdot-local-speech"
 codesign --force -s - "$app/Contents/MacOS/notdot-local-speech"
 codesign --force -s - --entitlements src-tauri/Entitlements.plist "$app"
 codesign --verify --deep --strict "$app"
-"$app/Contents/MacOS/notdot" --local-probe
+if test "${NOTDOT_QA_BUILD_ONLY:-0}" != 1; then
+  "$app/Contents/MacOS/notdot" --local-probe
+fi

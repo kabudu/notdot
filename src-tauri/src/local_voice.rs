@@ -18,7 +18,11 @@ pub fn hybrid() -> bool {
 
 pub fn provider() -> &'static str {
     if hybrid() {
-        "tinyasr_mlx"
+        if crate::qa_mlx::miskal_root().is_some() {
+            "tinyasr_miskal_mlx"
+        } else {
+            "tinyasr_mlx"
+        }
     } else if crate::qa_tiny::root().is_some() {
         "tinyasr"
     } else if crate::qa_mlx::root().is_some() {
@@ -43,7 +47,11 @@ pub fn ready() -> bool {
 }
 pub async fn warm() {
     if hybrid() {
-        tokio::join!(crate::qa_tiny::warm(), crate::qa_mlx::warm());
+        tokio::join!(
+            crate::qa_tiny::warm(),
+            crate::qa_mlx::warm(),
+            crate::qa_mlx::warm_stop()
+        );
     } else if crate::qa_tiny::root().is_some() {
         crate::qa_tiny::warm().await
     } else {
@@ -125,7 +133,82 @@ fn fast_interrupt(text: &str) -> bool {
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShortRoute {
+    Whisper,
+    Sequential,
+    Concurrent,
+}
+
+fn stop_allowed(tiny: &Result<String, VoiceError>, exact: bool) -> bool {
+    exact
+        && match tiny {
+            Ok(text) => crate::interrupt::words(text) == ["stop"],
+            Err(error) => error.kind == VoiceErrorKind::NoSpeech,
+        }
+}
+
+async fn short_command(
+    worker: crate::qa_tiny::Worker,
+    rate: u32,
+    pcm: Zeroizing<Vec<u8>>,
+    route: ShortRoute,
+    stats: &mut StreamStats,
+) -> Result<(String, bool), VoiceError> {
+    // Allow only one speculative decode, including draining a late frame.
+    // Other short turns use the original Whisper path without queuing a race.
+    static RACE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    let two_seconds = rate as usize * 2 * size_of::<i16>();
+    let permit =
+        (route != ShortRoute::Whisper && pcm.len() <= two_seconds && crate::qa_mlx::stop_ready())
+            .then(|| RACE.try_lock().ok())
+            .flatten();
+    let Some(permit) = permit else {
+        let (_, verified) = tokio::join!(worker.finish(), crate::qa_mlx::decode(rate, &pcm));
+        return verified;
+    };
+    stats.miskal_stop = Some(false);
+    let audio = std::sync::Arc::new(pcm);
+    let copy = audio.clone();
+    let mut whisper = Box::pin(async move { crate::qa_mlx::decode(rate, &copy).await });
+    let mut stop = Box::pin(async move {
+        let (tiny, exact) = tokio::join!(worker.finish(), crate::qa_mlx::exact_stop(rate, &audio));
+        stop_allowed(&tiny, exact)
+    });
+    let matched = if route == ShortRoute::Concurrent {
+        tokio::select! {
+            biased;
+            result = &mut whisper => {
+                // Preserve the already completed Whisper result on disagreement.
+                tokio::spawn(async move {
+                    let _guard = permit;
+                    let _ = stop.await;
+                });
+                return result;
+            }
+            matched = &mut stop => matched,
+        }
+    } else {
+        stop.await
+    };
+    if !matched {
+        return whisper.await;
+    }
+    if route == ShortRoute::Concurrent {
+        // Consume the pending frame so the GPU worker stays warm. This task
+        // has no access to the conversation and cannot publish a second answer.
+        tokio::spawn(async move {
+            let _guard = permit;
+            let _ = whisper.await;
+        });
+    }
+    stats.miskal_stop = Some(true);
+    stats.local_verified = Some(false);
+    Ok(("Stop.".into(), false))
+}
+
 pub struct LocalVoice {
+    short_route: ShortRoute,
     path: PathBuf,
     rate: u32,
     pcm: Zeroizing<Vec<u8>>,
@@ -150,6 +233,11 @@ impl LocalVoice {
             stats: StreamStats::default(),
             use_tiny: crate::qa_tiny::root().is_some() && (!hybrid() || interrupt),
             verify,
+            short_route: if verify && crate::qa_mlx::miskal_root().is_some() {
+                ShortRoute::Sequential
+            } else {
+                ShortRoute::Whisper
+            },
             tiny: None,
             received: 0,
         }
@@ -298,11 +386,7 @@ impl StreamingTranscriber for LocalVoice {
                 }
                 self.stats.local_verified = Some(true);
                 let decoded = if self.stats.partial_events == 0 {
-                    // A short command can miss TinyASR's speech gate. Start the
-                    // verifier immediately, and finish the worker for reuse.
-                    let (_, verified) =
-                        tokio::join!(worker.finish(), crate::qa_mlx::decode(self.rate, &pcm));
-                    verified
+                    short_command(worker, self.rate, pcm, self.short_route, &mut self.stats).await
                 } else {
                     match worker.finish().await {
                         Ok(text) if fast_interrupt(&text) => {
@@ -372,6 +456,9 @@ mod tests {
         let start = Instant::now();
         warm().await;
         assert!(ready());
+        if trials.iter().any(|case| case["route"].is_string()) {
+            assert!(crate::qa_mlx::stop_ready());
+        }
         println!(
             "HYBRID {}",
             serde_json::json!({"startup_ms":start.elapsed().as_millis()})
@@ -387,13 +474,22 @@ mod tests {
             let (rate, pcm) = crate::wav_pcm(&bytes).unwrap();
             let interrupt = case["interrupt"].as_bool().unwrap();
             let mut voice = LocalVoice::for_turn(model().unwrap(), rate, interrupt);
+            if let Some(route) = case["route"].as_str() {
+                assert!(interrupt);
+                voice.short_route = match route {
+                    "hybrid" => ShortRoute::Whisper,
+                    "sequential" => ShortRoute::Sequential,
+                    "concurrent" => ShortRoute::Concurrent,
+                    _ => panic!("unknown benchmark route"),
+                };
+            }
             let start = Instant::now();
             let mut end = start;
             let mut samples = 0;
             for chunk in pcm.chunks(rate as usize / 5) {
                 samples += chunk.len() / 2;
                 end = start + Duration::from_secs_f64(samples as f64 / f64::from(rate));
-                std::thread::sleep(end.saturating_duration_since(Instant::now()));
+                tokio::time::sleep_until(end.into()).await;
                 voice.send(chunk).await.unwrap();
             }
             let commit = Instant::now();
@@ -422,9 +518,27 @@ mod tests {
             };
             println!(
                 "HYBRID {}",
-                serde_json::json!({"i":case["i"],"sha":hash,"text":text,"uncertain":stats.uncertain,"verified":stats.local_verified,"outcome":outcome,"ms":elapsed,"last_ms":last})
+                serde_json::json!({"i":case["i"],"route":case["route"],"miskal":stats.miskal_stop,"sha":hash,"text":text,"uncertain":stats.uncertain,"verified":stats.local_verified,"outcome":outcome,"ms":elapsed,"last_ms":last})
             );
             voice.close().await;
+        }
+    }
+
+    #[test]
+    fn only_an_unopposed_final_stop_can_skip_whisper() {
+        let silent = Err(VoiceError::new(VoiceErrorKind::NoSpeech, "empty"));
+        assert!(stop_allowed(&silent, true));
+        assert!(!stop_allowed(&silent, false));
+        assert!(stop_allowed(&Ok("Stop!".into()), true));
+        assert!(!stop_allowed(&Err(invalid()), true));
+        for text in [
+            "Start",
+            "Stop the timer",
+            "Do not stop",
+            "Actually, stop",
+            "Stock",
+        ] {
+            assert!(!stop_allowed(&Ok(text.into()), true));
         }
     }
 
