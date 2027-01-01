@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+Try Codex voice recognition in Settings → Voice. Keep ElevenLabs or Deepgram as a backup and ElevenLabs for spoken replies.
+
 ## [0.8.3] - 2026-12-15
 
 You can now change a running Codex task by voice. If notdot has one task in progress, try “Actually, change that task to compare train fares for Friday.”

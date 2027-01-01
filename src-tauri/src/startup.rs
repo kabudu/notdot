@@ -20,6 +20,9 @@ pub fn configure(app: &tauri::AppHandle, mode: Startup) -> Result<(), String> {
     .map_err(|e| format!("Could not change sign-in startup: {e}"))
 }
 pub fn runtime() -> PathBuf {
+    if crate::connected_mode() {
+        return PathBuf::from("/dev/null/notdot-no-codex");
+    }
     if let Some(path) = std::env::var_os("NOTDOT_CODEX_BIN") {
         return path.into();
     }

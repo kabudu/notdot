@@ -1,0 +1,8 @@
+{
+  "identifier": "com.kabudu.notdot.localqa",
+  "productName": "notdot Local QA",
+  "bundle": {
+    "createUpdaterArtifacts": false,
+    "macOS": { "signingIdentity": "-" }
+  }
+}

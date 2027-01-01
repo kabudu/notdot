@@ -124,6 +124,12 @@ The setting stays unavailable if the microphone cannot provide echo cancellation
 
 Follow-up audio is sent to your chosen speech-recognition service and may count towards its usage. Follow-up capture waits until notdot’s reply and the short pause afterwards finish; optional voice interruption is separate. Follow-up listening currently requires a streaming speech service.
 
+**Codex voice recognition · experimental** is off by default. Turn it on in **Settings → Voice**, choose your backup and save. Sign in to Codex with ChatGPT. You need access to Astra 6.3 with audio input. You can keep your usual model and effort for tasks.
+
+- After you finish speaking, Codex receives your recording, including any notes you dictate. Recognition takes a few seconds and may use your allowance. A temporary audio file is removed when the request ends.
+- Keep ElevenLabs set up for spoken replies. Your backup (ElevenLabs or Deepgram) handles interruptions, spoken approvals and trusted members. It also takes over if Codex cannot start. After sending audio to Codex, notdot will ask you to try again if transcription fails.
+- Turn the switch off to use your backup for every request. Check important names and numbers before approving changes.
+
 **Speech recognition** normally uses your voice service. To try **Deepgram Flux · experimental**, select it, keep **Spoken language** set to **English**, enter its key in **Deepgram API key**, then choose **Save**. Leave the key blank to keep a saved one; use **Allow saved Deepgram key access** if macOS needs approval. Your selected ElevenLabs voice still handles replies. It uses one streaming pass, with no premium hints or second decoding pass. Its usage is separate from the voice-usage bar. In QA builds, the Deepgram key has a separate keychain entry from the normal app.
 
 **Spoken language** starts with English, which gives the service a language hint. Choose **Detect automatically** for other languages. This does not guarantee that every word will be recognised correctly.
@@ -147,6 +153,16 @@ This feature is experimental and works in English. It can miss you or wake by mi
 ## Memory
 
 Turn on **Remember useful details** to learn preferences, goals and important facts. New learned facts retain the user’s original evidence clause, preserving names, negation and qualifications instead of relying on an AI paraphrase. Fragments that drop a surrounding qualification are rejected. Correcting a fact retires other records containing that same outdated mixed quote, so it cannot remain in recall under a second label. Before saving a new fact from speech, notdot reads it back and listens for your answer. Say **“yes, please save that memory”** to save it, or **“no”** if it heard you wrongly. “Yes” alone, silence or Escape saves nothing. You can then repeat the corrected detail. This also applies to “Remember…” requests. Memory checks and spoken confirmations use your selected AI and voice services.
+
+### Keep conversation history
+
+Choose **This session only** (the default), **7 days**, **30 days**, **90 days** or **Until I delete it**, then save. Saved history helps you pick up a conversation after a restart or a model change. If you already enabled history, your existing exchanges are kept until you delete them. Earlier exchanges that had already been discarded cannot be recovered.
+
+The retention period applies to everyone on this computer. Shortening it requires confirmation because saving removes older exchanges for everyone. Choosing **This session only** clears all saved local conversations. Sharing a Codex chat never grants access to another person’s local history.
+
+With history enabled, use **Search my conversations** to find words in your questions or replies. Leave it blank to see recent exchanges. Open a result to review it or delete that exchange. Deleting it also removes its search entry and local summary. **Hide results** clears the search from the screen.
+
+Only completed exchanges are saved. Your chosen model may receive recent messages and excerpts of relevant older replies even when learning is off. Forgetting a learned memory leaves the conversation intact, and deleting a conversation leaves learned memories intact. Resetting memory also clears the owner’s local conversation history. Provider chats are separate. Local conversation history is excluded from encrypted backups.
 
 ### Correct a memory by speaking
 
@@ -185,7 +201,7 @@ Dictate notes and lists by voice. They are kept exactly as you said them, separa
 
 “That list” and “it” only mean the note or list you used in the last two minutes. If that is unclear, or two names match, notdot asks which one you mean. When you say “eggs and milk” without a pause between items, notdot asks whether that is one item or separate items. If notdot asks for a name or text, answer within a minute or say “Never mind”.
 
-Notes are handled on this computer and are not sent to Codex. Your speech still goes to your chosen recognition service, and what notdot reads back goes to your chosen voice service, as with any request.
+Saved notes stay on this computer. Your recognition service hears the dictation, including Codex if you enable it. Your voice service receives the words you ask notdot to read back.
 
 Each person you add in **People and voices** has their own notes. Before anyone teaches notdot their voice, whoever uses your unlocked computer can use these notes, as with memories. Once voices are set up, notes need a recognised voice. Voice matching is a convenience, not a password.
 
@@ -229,7 +245,7 @@ When update checks are on, notdot checks every six hours. It asks before install
 
 **Reconnect companion** restarts the conversation service. It interrupts any reply in progress. **Remove voice key** removes the saved service key.
 
-Voice recordings go to the selected recognition service, and spoken replies are made by the selected voice service. Words from your request and relevant saved memories go to the model through the Codex tool. Notes and list requests are the exception: they are handled on this computer and do not go to the model, although your dictation still goes to the recognition service and read-backs to the voice service. Local memories are not separately encrypted by notdot; your computer’s account and backups matter. See [Security](../SECURITY.md) for the full boundaries.
+Voice recordings go to the selected recognition service, and spoken replies are made by the selected voice service. Words from your request and relevant saved memories go to the model through the Codex tool. Saved notes and lists stay on this computer. Dictation goes to your recognition service, which can be Codex, and read-backs go to your voice service. Local memories are not separately encrypted by notdot; your computer’s account and backups matter. See [Security](../SECURITY.md) for the full boundaries.
 
 If fallback wake recognition fails on a phrase, the primary detector keeps listening and the fallback can retry on the next phrase. Settings shows a short warning while that fallback failure remains unresolved. Initial model-loading or microphone errors still need attention; notdot does not silently grant microphone permission.
 

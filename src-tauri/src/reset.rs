@@ -79,6 +79,20 @@ pub fn complete_pending(dir: &Path) -> Result<bool, String> {
             Err(e) => return Err(e.to_string()),
         }
         remove_file(&dir.join("followups.json"))?;
+        let owner = dir.join("owner");
+        if owner
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+        {
+            return Err("Invalid profile directory".into());
+        }
+        for suffix in ["", "-journal", "-wal", "-shm"] {
+            remove_file(&dir.join(format!("followups.sqlite3{suffix}")))?;
+            remove_file(&owner.join(format!("conversation.sqlite3{suffix}")))?;
+        }
+        if owner.exists() {
+            sync_directory(&owner)?;
+        }
         sync_directory(dir)?;
         remove_file(&dir.join(INTENT))?;
         sync_directory(dir)?;
@@ -242,6 +256,25 @@ mod tests {
             r#"{"entries":[{"message":"old follow-up"}]}"#,
         )
         .unwrap();
+        let owner = path.join("owner");
+        std::fs::create_dir_all(&owner).unwrap();
+        crate::persistence::write(&owner.join("notes.sqlite3"), "notes", b"book").unwrap();
+        crate::persistence::write(&path.join("followups.sqlite3"), "followups", b"reminder")
+            .unwrap();
+        let history = crate::persistence::History::new(&owner);
+        history
+            .record(
+                crate::persistence::Exchange {
+                    request: "one".into(),
+                    backend: "chatgpt".into(),
+                    model: "test".into(),
+                    question: "private question".into(),
+                    turn: Some("turn".into()),
+                },
+                "private reply".into(),
+            )
+            .await
+            .unwrap();
         // Keep an unrelated sentinel to prove the reset scope is restricted.
         std::fs::write(path.join("voice-usage.json"), "keep").unwrap();
         mark(path).unwrap();
@@ -249,6 +282,14 @@ mod tests {
         assert!(complete_pending(path).unwrap());
         assert!(!pending(path));
         assert!(!path.join("memory").exists());
+        assert!(!path.join("followups.sqlite3").exists());
+        assert!(!owner.join("conversation.sqlite3").exists());
+        assert_eq!(
+            crate::persistence::read(&owner.join("notes.sqlite3"), "notes", 100)
+                .unwrap()
+                .unwrap(),
+            b"book"
+        );
         assert!(!path.join("followups.json").exists());
         assert_eq!(
             std::fs::read_to_string(path.join("voice-usage.json")).unwrap(),

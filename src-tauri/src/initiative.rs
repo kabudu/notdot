@@ -40,19 +40,22 @@ pub struct Initiative {
 }
 impl Initiative {
     pub fn open(path: PathBuf) -> Result<Self, String> {
-        if std::fs::metadata(&path).is_ok_and(|m| m.len() > 1024 * 1024) {
-            return Err("Follow-up journal is too large".into());
+        fn parse(bytes: &[u8]) -> Result<Journal, String> {
+            let journal: Journal =
+                serde_json::from_slice(bytes).map_err(|e| format!("Read follow-ups: {e}"))?;
+            if journal.entries.len() > 256 {
+                return Err("Too many follow-ups in journal".into());
+            }
+            Ok(journal)
         }
-        let journal = match std::fs::read(&path) {
-            Ok(bytes) if bytes.len() <= 1024 * 1024 => serde_json::from_slice::<Journal>(&bytes)
-                .map_err(|e| format!("Read follow-ups: {e}"))?,
-            Ok(_) => return Err("Follow-up journal is too large".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Journal::default(),
-            Err(e) => return Err(format!("Read follow-ups: {e}")),
-        };
-        if journal.entries.len() > 256 {
-            return Err("Too many follow-ups in journal".into());
-        }
+        let journal = crate::persistence::migrate(&path, "followups", 1024 * 1024, |bytes| {
+            parse(bytes).map(|_| ())
+        })?
+        .as_deref()
+        .map(parse)
+        .transpose()?
+        .unwrap_or_default();
+        let path = path.with_extension("sqlite3");
         Ok(Self {
             journal: Mutex::new(journal),
             path,
@@ -64,24 +67,15 @@ impl Initiative {
     async fn save(&self, journal: &Journal) -> Result<(), String> {
         let bytes = serde_json::to_vec(journal).map_err(|e| e.to_string())?;
         let path = self.path.clone();
+        if bytes.len() > 1024 * 1024 {
+            return Err("Follow-up journal is too large".into());
+        }
         tokio::task::spawn_blocking(move || {
-            use std::io::Write;
-            let temp = path.with_extension("tmp");
-            let mut o = std::fs::OpenOptions::new();
-            o.write(true).truncate(true).create(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                o.mode(0o600);
-            }
-            let mut f = o.open(&temp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            std::fs::rename(temp, path)
+            crate::persistence::write(&path, "followups", &bytes)
+                .map_err(|e| format!("Save follow-ups: {e}"))
         })
         .await
         .map_err(|e| e.to_string())?
-        .map_err(|e| format!("Save follow-ups: {e}"))
     }
     pub fn cancel(&self) {
         self.cancellation.fetch_add(1, Ordering::Relaxed);
@@ -754,6 +748,9 @@ mod tests {
         assert_eq!(list.entries.len(), 1);
         assert!(list.entries[0].permitted);
         assert!(list.entries[0].evidence.contains("two minutes"));
+        // A previous installation kept this journal in JSON.
+        std::fs::write(&path, serde_json::to_vec(&list).unwrap()).unwrap();
+        std::fs::remove_file(path.with_extension("sqlite3")).unwrap();
         drop(service);
         let restored = Initiative::open(path).unwrap();
         assert_eq!(

@@ -27,11 +27,42 @@
    for(const input of section.querySelectorAll('input:not([hidden]),select,button:not([hidden])')){
     if(!shown(input)||input.disabled||input.type==='hidden'||input.tabIndex<0)continue;
     // WebKit applies focus scrolling on a display frame, including at page zoom.
-    input.focus();await sleep(40);const r=rect(input),content=rect($('settings-content'));
-    check((input.id||input.textContent.trim())+' keyboard scroll visibility',r.bottom>content.y&&r.y<content.bottom,{input:r,content});
+    input.focus();
+    let r,content;
+    const visible=()=>{
+     r=rect(input);content=rect($('settings-content'));
+     return document.activeElement===input&&r.y>=content.y-1&&r.bottom<=content.bottom+1;
+    };
+    for(let n=0;n<15&&!visible();n++)await sleep(16);
+    check((input.id||input.textContent.trim())+' keyboard scroll visibility',visible(),{input:r,content});
    }
   }
  }
+ $('settings-category-memory').click();
+ if(!$('memory-section').open)$('memory-section').querySelector('summary').click();
+ $('conversation-history').value='7';
+ $('conversation-history').dispatchEvent(new Event('change',{bubbles:true}));
+ check('shorter retention requires confirmation',shown($('history-warning'))&&!$('history-confirm').checked);
+ $('conversation-history').value='0';
+ $('conversation-history').dispatchEvent(new Event('change',{bubbles:true}));
+ check('restoring retention removes confirmation',!shown($('history-warning')));
+ $('history-query').value='saffron';
+ $('history-query').dispatchEvent(new Event('input',{bubbles:true}));
+ $('history-query').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+ await sleep(120);
+ const history=$('history-results');
+ check('history search returns plain text',history.textContent.includes('Saffron Café <strong>')&&!history.querySelector('strong'));
+ history.querySelector('summary').click();
+ history.querySelector('[data-action=ask]').click();
+ check('history delete focuses safe action',document.activeElement===history.querySelector('[data-action=keep]'));
+ history.querySelector('[data-action=keep]').click();
+ check('keep preserves history',history.querySelector('.reset-confirm').hidden);
+ history.querySelector('[data-action=ask]').click();
+ history.querySelector('[data-remove]').click();
+ await sleep(120);
+ check('deletion refreshes history',!history.children.length&&$('history-status').textContent.includes('No matching'));
+ $('history-hide').click();
+ check('hide clears private query',!$('history-query').value);
  $('settings-category-voice').click();
  if(!$('people-section').open)$('people-section').querySelector('summary').click();
  const teach=[...$('speaker-people').querySelectorAll('button')].find(b=>b.textContent==='Teach voice');
@@ -62,7 +93,13 @@
  search.value='quiet';search.dispatchEvent(new Event('input',{bubbles:true}));await sleep(50);
  {const shown=[...document.querySelectorAll('#settings-content .settings-section')].filter(s=>!s.hidden);check('matching search feedback',$('settings-search-status').textContent===shown.length+' sections match.'&&shown.length>=2&&!$('reminders-section').hidden);}
  $('settings-search-clear').click();await sleep(50);check('clear restores categories',!$('settings-categories').hidden&&!search.value);
- $('settings-category-voice').click();if(!$('voice-section').open)$('voice-section').querySelector('summary').click();$('load-voices').click();await sleep(100);$('voice-toggle').click();await sleep(80);
+ $('settings-category-voice').click();if(!$('voice-section').open)$('voice-section').querySelector('summary').click();const cv=$('codex-voice'), backup=$('stt-provider').value;
+ check('Codex recognition starts off with a visible switch',!cv.checked&&shown(cv.nextElementSibling)&&$('codex-fallback').hidden);
+ cv.click();
+ check('Codex explains the unchanged backup',cv.checked&&shown($('codex-fallback'))&&$('recognition-label').textContent.includes('Backup')&&$('stt-provider').value===backup);
+ cv.click();
+ check('Codex opt out keeps recognition choice',!cv.checked&&$('codex-fallback').hidden&&$('stt-provider').value===backup);
+ $('load-voices').click();await sleep(100);$('voice-toggle').click();await sleep(80);
  check('voice picker expands',$('voice-toggle').getAttribute('aria-expanded')==='true'&&!$('voice-popup').hidden);
  check('voice search appears for eight voices',!$('voice-search-label').hidden);
  const toggle=rect($('voice-toggle')),preview=rect($('preview-voice'));
@@ -176,8 +213,12 @@
  await reopen();
  check('reopened Settings shows no cached notes',!notesText());
  // A slow owner result must not render after another person becomes active.
+ window.delayHistory=true;$('history-query').value='private';$('history-search').click();await sleep(60);
+ check('owner history request started',typeof window.finishOwnerSearch==='function');
  window.notesDelay=700;$('review-voice-notes').click();await sleep(50);
  window.settingsFixture.state.profile_id='member';await sleep(1100);
+ window.finishOwnerSearch();await sleep(100);
+ check('person change discards late history and clears search',!$('history-results').textContent&&!$('history-query').value);
  check('person change clears private Settings content',!notesText().includes('Gate code'));
  check('late owner notes are discarded after a person change',!notesText().includes('Gate code')&&!notesText().includes('shopping list'));
  $('review-voice-notes').click();await sleep(250);

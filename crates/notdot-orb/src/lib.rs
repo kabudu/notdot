@@ -11,8 +11,10 @@ mod orb_renderer;
 mod settings_navigation;
 mod shader_renderer;
 mod speakers;
+mod speech_onset;
 mod speech_pipeline;
 mod speech_queue;
+mod speech_stream;
 mod update_panel;
 mod visual_state;
 use serde::{Deserialize, Serialize};
@@ -58,6 +60,12 @@ export function watchClip(audio) {
     audio.addEventListener('emptied', reset);
 }
 export function playbackStats() { return {...playback}; }
+let openingTick;
+export function listenOpening(f){
+  openingTick = () => f(true);
+  return window.__TAURI__.event.listen('reply-opening', openingTick);
+}
+export function retryOpening(){ if (openingTick) queueMicrotask(openingTick); }
 export function listenCapture(f){return window.__TAURI__.event.listen('voice-capture',e=>f(e.payload))}
 export function invoke(c,a){return window.__TAURI__.core.invoke(c,a)}
 export function drag(){return window.__TAURI__.window.getCurrentWindow().startDragging()}
@@ -121,6 +129,10 @@ extern "C" {
     #[wasm_bindgen(js_name=playbackStats)]
     fn playback_stats() -> JsValue;
     fn invoke(c: &str, a: JsValue) -> js_sys::Promise;
+    #[wasm_bindgen(js_name=retryOpening)]
+    fn retry_opening();
+    #[wasm_bindgen(js_name=listenOpening)]
+    fn listen_opening(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=listenCapture)]
     fn listen_capture(f: &js_sys::Function) -> js_sys::Promise;
     #[wasm_bindgen(js_name=installOrbControls)]
@@ -141,8 +153,14 @@ struct Settings {
     voice_provider: String,
     speech_language: String,
     stt_provider: String,
+    #[serde(default)]
+    codex_voice: bool,
     voice_name: String,
     memory_enabled: bool,
+    #[serde(default)]
+    conversation_history: bool,
+    #[serde(default)]
+    history_days: u16,
     #[serde(default)]
     session_control: String,
     #[serde(default)]
@@ -172,6 +190,8 @@ struct Settings {
 #[derive(Clone, Default, Deserialize)]
 struct Snapshot {
     #[serde(default)]
+    connected_mode: bool,
+    #[serde(default)]
     setup_required: bool,
     #[serde(default)]
     profile_id: String,
@@ -190,6 +210,8 @@ struct Snapshot {
     key_checking: bool,
     key_authorized: bool,
     stt_ready: bool,
+    #[serde(default)]
+    codex_voice_status: Option<String>,
     window_visible: bool,
     version: String,
     desktop_launch_supported: bool,
@@ -257,8 +279,40 @@ struct EncodedAudio {
     data: String,
     mime: String,
 }
+/// Monotonic boundaries for the first spoken sentence only. Later requests
+/// can complete out of order while the first sentence is playing.
+#[derive(Default)]
+struct ReplyTiming {
+    submitted: Option<f64>,
+    accepted: Option<f64>,
+    synthesis: Option<f64>,
+    received: Option<f64>,
+    prepared: Option<f64>,
+    play_requested: Option<f64>,
+    playing: Option<f64>,
+}
+
+impl ReplyTiming {
+    fn report(&self) -> Value {
+        let elapsed = |start: Option<f64>, end: Option<f64>| {
+            start.zip(end).map(|(a, b)| (b - a).round() as u64)
+        };
+        json!({
+            "submit_ms": elapsed(self.submitted, self.accepted),
+            "accepted_to_synthesis_ms": elapsed(self.accepted, self.synthesis),
+            "answer_ms": elapsed(self.submitted, self.synthesis),
+            "synthesis_ms": elapsed(self.synthesis, self.received),
+            "clip_setup_ms": elapsed(self.received, self.prepared),
+            "interrupt_setup_ms": elapsed(self.prepared, self.play_requested),
+            "player_ms": elapsed(self.play_requested, self.playing),
+            "playback_startup_ms": elapsed(self.received, self.playing)
+        })
+    }
+}
+
 #[derive(Default)]
 struct View {
+    reply_timing: ReplyTiming,
     snapshot: Snapshot,
     conversation: conversation::Conversation,
     recording: Option<web_sys::MediaRecorder>,
@@ -288,6 +342,7 @@ struct View {
     audio_ended: Option<Closure<dyn FnMut()>>,
     speech_worker: bool,
     polling: bool,
+    opening_pending: bool,
     native_manual: bool,
     capture_token: Option<String>,
     /// The capture this window just ended. The native status can report it as
@@ -295,6 +350,8 @@ struct View {
     ended_capture: Option<String>,
     last_capture_cue: String,
     capture_feedback_events: u64,
+    followup_capture: Option<String>,
+    goodbye_events: u64,
     last_poll_at: f64,
     generation: u64,
     frame_clock: visual_state::FrameClock,
@@ -336,6 +393,8 @@ struct View {
     interrupt_session: Option<String>,
     interrupt_callback: Option<Closure<dyn FnMut()>>,
     interrupt_starting: bool,
+    interrupt_start_cancelled: bool,
+    interrupt_armed: bool,
     /// This webview's echo cancellation, checked once per session.
     interrupt_supported: Option<bool>,
     interrupt_checking: bool,
@@ -351,6 +410,20 @@ fn document() -> web_sys::Document {
     window().document().expect("notdot document exists")
 }
 fn show_stt_fields() {
+    if !element("connected-voice").has_attribute("hidden") {
+        return;
+    }
+    let codex = input("codex-voice").checked();
+    element("recognition-label").set_text_content(Some(if codex {
+        "Backup speech recognition"
+    } else {
+        "Speech recognition"
+    }));
+    if codex {
+        let _ = element("codex-fallback").remove_attribute("hidden");
+    } else {
+        let _ = element("codex-fallback").set_attribute("hidden", "");
+    }
     if select("stt-provider").value() == "deepgram" {
         let _ = element("deepgram-settings").remove_attribute("hidden");
     } else {
@@ -814,7 +887,7 @@ fn reflect_manual_capture_ready(view: &mut View, wake: &Value) -> bool {
     }
     if view.local_phase == Some("starting_capture") {
         if wake["phase"] == "capturing" {
-            let _ = view.meter.wake_cue();
+            let _ = view.meter.capture_cue(view.conversation.starting());
         }
         view.local_phase = Some("listening");
         if view.conversation.starting() {
@@ -911,6 +984,7 @@ async fn say_refusal(view: Shared, line: String, generation: u64) -> Result<(), 
     if view.borrow().generation != generation {
         return Ok(());
     }
+    interruption::close_input();
     {
         let mut v = view.borrow_mut();
         v.capture_token = None;
@@ -968,7 +1042,9 @@ fn render_intelligence_summary(view: &Shared) {
         .and_then(|m| m["displayName"].as_str())
         .unwrap_or("Choose intelligence");
     element("intelligence-model").set_text_content(Some(name));
-    let summary = if effort.is_empty() {
+    let summary = if model == "phi4-mini:latest" && v.snapshot.settings.voice_provider == "local" {
+        "On this Mac".into()
+    } else if effort.is_empty() {
         "Choose a model and thinking level".to_string()
     } else {
         format!(
@@ -1446,6 +1522,7 @@ fn open_panel(view: &Shared) {
     select("provider").set_value(&s.voice_provider);
     select("speech-language").set_value(&s.speech_language);
     select("stt-provider").set_value(&s.stt_provider);
+    input("codex-voice").set_checked(s.codex_voice);
     show_stt_fields();
     render_voice_options(view, &s.voice_id, &s.voice_name);
     apply_theme(s.hue);
@@ -1464,6 +1541,7 @@ fn open_panel(view: &Shared) {
         let _ = call("wake_activity", json!({"ready":false})).await;
     });
     input("memory").set_checked(s.memory_enabled);
+    notes_panel::configure_history(s.conversation_history, s.history_days);
     for (id, mode) in [
         ("session-read", "read_only"),
         ("session-confirm", "confirm"),
@@ -1543,7 +1621,9 @@ fn open_panel(view: &Shared) {
     settings_navigation::on_open(!view.borrow().snapshot.settings.onboarding_complete);
     speakers::on_open();
     let _ = dialog("panel").show_modal();
-    if view.borrow().snapshot.key_authorized {
+    if s.voice_provider == "local" {
+        element("voice-info").set_text_content(None);
+    } else if view.borrow().snapshot.key_authorized {
         let target = view.clone();
         spawn_local(async move {
             if let Err(e) = load_catalog(target, false).await {
@@ -1561,6 +1641,7 @@ fn close_panel(view: &Shared) {
     let _ = resize(360., 360.);
 }
 fn mute_capture(view: &Shared) {
+    interruption::close_input();
     let capturing = {
         let v = view.borrow();
         v.recording.is_some()
@@ -1573,6 +1654,12 @@ fn mute_capture(view: &Shared) {
     }
 }
 fn stop_audio(view: &Shared) {
+    reset_audio(view, false);
+}
+fn reset_audio(view: &Shared, keep_input: bool) {
+    if !keep_input {
+        interruption::close_input();
+    }
     spawn_local(async {
         let _ = call("cancel_followup_speech", json!({})).await;
         let _ = call("wake_activity", json!({"ready":false})).await;
@@ -1585,11 +1672,13 @@ fn stop_audio(view: &Shared) {
         });
     }
     v.native_manual = false;
+    v.followup_capture = None;
     v.conversation.close();
     let held = v.interrupt_hold.take().is_some();
     v.interrupt_token = None;
     v.playing_text.clear();
     if v.interrupt_session.take().is_some() || v.interrupt_starting || held {
+        v.interrupt_start_cancelled = true;
         spawn_local(async {
             interruption::stop_listening().await;
         });
@@ -1619,9 +1708,10 @@ fn stop_audio(view: &Shared) {
     v.reply_turn.clear();
     v.speech_queue = speech_queue::SpeechQueue::default();
     for (url, _) in v.speech_pipeline.drain() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     v.speech_error = None;
+    v.interrupt_armed = false;
     v.speech_started = None;
     v.speech_worker = false;
     v.speech_end = None;
@@ -1646,7 +1736,7 @@ fn stop_audio(view: &Shared) {
         audio.load();
     }
     if let Some(url) = v.audio_url.take() {
-        let _ = web_sys::Url::revoke_object_url(&url);
+        speech_stream::release_clip(&url);
     }
     // Let a waiting speech loop see the cancellation now, not at its next tick.
     let wake = v.speech_wake.take();
@@ -1737,11 +1827,12 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
     let stream = {
         let mut v = view.borrow_mut();
         for (url, _) in v.speech_pipeline.drain() {
-            let _ = web_sys::Url::revoke_object_url(&url);
+            speech_stream::release_clip(&url);
         }
         v.speech_pipeline = speech_pipeline::Pipeline::default();
         v.speech_stream += 1;
         v.speech_error = None;
+        v.interrupt_armed = false;
         v.speech_started = None;
         v.speech_stream
     };
@@ -1798,10 +1889,12 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
         }
         if let Some((url, sentence)) = next {
             let first_sentence = view.borrow().speech_started.is_none();
+            let mut probe = interruption::Probe::default();
             if first_sentence {
-                interruption::prepare_reply(&view).await;
+                view.borrow_mut().reply_timing.prepared = Some(conversation_now());
+                probe = interruption::prepare_reply(&view).await;
                 if view.borrow().generation != generation {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                     return Ok(());
                 }
             }
@@ -1812,18 +1905,38 @@ async fn stream_speech(view: Shared, generation: u64) -> Result<(), String> {
             }
             // Give echo cancellation a bounded head start before the first
             // sample. Never wait on a device or permission prompt indefinitely.
-            interruption::sync(&view);
-            for _ in 0..25 {
-                if !first_sentence || !view.borrow().interrupt_starting {
+            interruption::sync_checked(&view, probe, first_sentence);
+            // Local QA overlaps route preparation with synthesis. Bound the
+            // remaining wait without disabling echo cancellation or the worklet.
+            let local = view.borrow().snapshot.settings.voice_provider == "local";
+            let deadline = conversation_now() + if local { 200. } else { 800. };
+            while conversation_now() < deadline {
+                if !first_sentence
+                    || view.borrow().generation != generation
+                    || (!view.borrow().interrupt_checking
+                        && !view.borrow().interrupt_starting
+                        && !interruption::priming())
+                {
                     break;
                 }
                 speech_delay(10).await?;
             }
             if view.borrow().generation != generation {
-                let _ = web_sys::Url::revoke_object_url(&url);
+                speech_stream::release_clip(&url);
                 return Ok(());
             }
+            if first_sentence {
+                view.borrow_mut().interrupt_armed = true;
+                interruption::arm();
+                view.borrow_mut().reply_timing.play_requested = Some(conversation_now());
+            }
             start_clip(&view, url).await?;
+            if first_sentence {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.playing = Some(conversation_now());
+                }
+            }
             // Native synthesis already paused wake listening; this keeps the
             // lease down without putting an IPC round trip between sentences.
             spawn_local(async {
@@ -1848,22 +1961,48 @@ fn synthesize_sentence(
 ) {
     spawn_local(async move {
         let result = async {
-            let value = call("speak", json!({"text":text,"previous":previous})).await?;
-            prepare_clip(value)
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation != generation || v.speech_stream != stream {
+                    return Err("Reply cancelled".to_owned());
+                }
+                v.reply_timing.synthesis = Some(conversation_now());
+            }
+            let value = if seq == 0 {
+                JsFuture::from(speech_stream::first_speech(&text, previous))
+                    .await
+                    .map_err(js_error)?
+            } else {
+                call("speak", json!({"text":text,"previous":previous})).await?
+            };
+            if seq == 0 {
+                let mut v = view.borrow_mut();
+                if v.generation == generation && v.speech_stream == stream {
+                    v.reply_timing.received = Some(conversation_now());
+                }
+            }
+            if let Some(url) = value.as_string().filter(|u| u.starts_with("blob:")) {
+                Ok(url)
+            } else if let Some(blob) = value.dyn_ref::<web_sys::Blob>() {
+                let softened = speech_onset::first_clip(blob.clone()).await;
+                web_sys::Url::create_object_url_with_blob(&softened).map_err(js_error)
+            } else {
+                prepare_clip(value, seq == 0).await
+            }
         }
         .await;
         {
             let mut v = view.borrow_mut();
             if v.generation != generation || v.speech_stream != stream {
                 if let Ok(url) = result {
-                    let _ = web_sys::Url::revoke_object_url(&url);
+                    speech_stream::release_clip(&url);
                 }
                 return;
             }
             match result {
                 Ok(url) => {
                     if let Err((url, _)) = v.speech_pipeline.complete(seq, (url, text)) {
-                        let _ = web_sys::Url::revoke_object_url(&url);
+                        speech_stream::release_clip(&url);
                     }
                 }
                 Err(error) => v.speech_error = Some(error),
@@ -1873,7 +2012,7 @@ fn synthesize_sentence(
     });
 }
 /// Decode synthesized audio into a blob URL, ready to play.
-fn prepare_clip(value: JsValue) -> Result<String, String> {
+async fn prepare_clip(value: JsValue, first: bool) -> Result<String, String> {
     let clip: EncodedAudio = serde_wasm_bindgen::from_value(value).map_err(|e| e.to_string())?;
     let binary = window().atob(&clip.data).map_err(js_error)?;
     let bytes: Vec<u8> = binary.chars().map(|c| c as u8).collect();
@@ -1883,6 +2022,11 @@ fn prepare_clip(value: JsValue) -> Result<String, String> {
     options.set_type(&clip.mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&array, &options)
         .map_err(js_error)?;
+    let blob = if first {
+        speech_onset::first_clip(blob).await
+    } else {
+        blob
+    };
     web_sys::Url::create_object_url_with_blob(&blob).map_err(js_error)
 }
 /// Play a prepared clip on the single playback element.
@@ -1908,16 +2052,17 @@ async fn start_clip(view: &Shared, url: String) -> Result<(), String> {
     }
     view.borrow_mut().meter.clear_playback();
     watch_clip(&audio);
+    speech_stream::prepare_player(&audio, &url);
     audio.set_src(&url);
     {
         let mut v = view.borrow_mut();
-        if let Some(old) = v.audio_url.replace(url) {
-            let _ = web_sys::Url::revoke_object_url(&old);
+        if let Some(old) = v.audio_url.replace(url.clone()) {
+            speech_stream::release_clip(&old);
         }
         v.audio = Some(audio.clone());
     }
     view.borrow_mut().meter.playback(&audio).map_err(js_error)?;
-    JsFuture::from(audio.play().map_err(js_error)?)
+    JsFuture::from(speech_stream::play_clip(&audio, &url))
         .await
         .map_err(js_error)?;
     Ok(())
@@ -1927,7 +2072,11 @@ async fn play_encoded(view: Shared, value: JsValue, generation: u64) -> Result<(
     if view.borrow().generation != generation {
         return Ok(());
     }
-    let url = prepare_clip(value)?;
+    let url = prepare_clip(value, true).await?;
+    if view.borrow().generation != generation {
+        speech_stream::release_clip(&url);
+        return Ok(());
+    }
     start_clip(&view, url).await
 }
 async fn submit_clip(
@@ -2029,13 +2178,27 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
         .await?;
         return Ok(());
     }
-    if view.borrow().conversation.listening() && conversation::is_goodbye(&text) {
+    // Bind the close command to the original capture even if a profile
+    // refresh changed the orb's phase while transcription was pending.
+    let captured_followup = view
+        .borrow_mut()
+        .followup_capture
+        .take()
+        .is_some_and(|token| Some(token) == capture_token);
+    if (captured_followup || view.borrow().conversation.listening())
+        && conversation::is_goodbye(&text)
+    {
+        view.borrow_mut().goodbye_events += 1;
         stop_audio(&view);
         return Ok(());
     }
     view.borrow_mut().conversation.close();
     let request = format!("voice-{:.0}-{generation}", js_sys::Date::now());
     view.borrow_mut().request_id = Some(request.clone());
+    view.borrow_mut().reply_timing = ReplyTiming {
+        submitted: Some(conversation_now()),
+        ..Default::default()
+    };
     let turn = call(
         "send_message",
         json!({"text":text,"requestId":request,"captureToken":capture_token}),
@@ -2055,6 +2218,7 @@ async fn submit_transcript(view: Shared, text: String, generation: u64) -> Resul
             return Ok(());
         }
         v.voice_pending = true;
+        v.reply_timing.accepted = Some(conversation_now());
         v.reply_turn = turn;
         v.speech_queue = speech_queue::SpeechQueue::default();
     }
@@ -2084,6 +2248,29 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
             .ok_or("Recording is not ready")?;
         call("finish_capture", json!({"token":token})).await?;
         return Ok(());
+    }
+    if followup && view.borrow().snapshot.settings.voice_provider == "local" {
+        // Wait for the interruption consumer to release the shared worklet.
+        let deadline = conversation_now() + 2600.;
+        loop {
+            {
+                let v = view.borrow();
+                if v.generation != expected_generation || !v.conversation.starting() {
+                    return Ok(());
+                }
+                if !v.interrupt_starting && !v.interrupt_checking && interruption::input_released()
+                {
+                    break;
+                }
+            }
+            if conversation_now() >= deadline {
+                view.borrow_mut().conversation.close();
+                return Err(
+                    "The microphone is still switching back. Tap the orb to try again.".into(),
+                );
+            }
+            speech_delay(25).await?;
+        }
     }
     let providers: Vec<Value> =
         serde_wasm_bindgen::from_value(call("voice_providers", json!({})).await?)
@@ -2119,6 +2306,11 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
     ) {
         return Err("An update is being installed".into());
     }
+    if view.borrow().snapshot.settings.voice_provider == "local"
+        && !view.borrow().snapshot.stt_ready
+    {
+        return Err("Local recognition isn’t ready. Open Settings → App and reconnect.".into());
+    }
     if let Some(error) = interaction::voice_setup_error(
         view.borrow().snapshot.stt_ready,
         view.borrow().snapshot.key_configured,
@@ -2131,10 +2323,9 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
         call("stop", json!({"requestId":request_id})).await?;
     }
     let pending_confirmation = view.borrow_mut().confirmation_listening.take();
-    stop_audio(&view);
+    reset_audio(&view, followup && selected == "local");
     view.borrow_mut().confirmation_listening = pending_confirmation;
     let generation = view.borrow().generation;
-    let token = format!("capture-{:.0}-{generation}", js_sys::Date::now());
     let limit = if view.borrow().update_listening.is_some()
         || view.borrow().confirmation_listening.is_some()
     {
@@ -2142,30 +2333,53 @@ async fn voice_inner(view: Shared, followup: bool) -> Result<(), String> {
     } else {
         60
     };
+    let continuous = selected == "local" && limit == 60;
+    let prefix = if continuous {
+        "capture-local"
+    } else {
+        "capture"
+    };
+    let token = format!("{prefix}-{:.0}-{generation}", js_sys::Date::now());
     {
         let mut v = view.borrow_mut();
         v.native_manual = true;
         if followup {
+            v.followup_capture = Some(token.clone());
             v.conversation.begin_capture();
         }
         v.capture_token = Some(token.clone());
         v.local_phase = Some("starting_capture");
     }
-    let result = call(
-        "start_capture",
-        json!({"token":token,"limit":limit,"followup":followup}),
-    )
+    let result = async {
+        if continuous {
+            wasm_bindgen_futures::JsFuture::from(interruption::open_input())
+                .await
+                .map_err(js_error)?;
+            if view.borrow().generation != generation {
+                return Err("Cancelled".to_owned());
+            }
+        }
+        call(
+            "start_capture",
+            json!({"token":token,"limit":limit,"followup":followup}),
+        )
+        .await
+    }
     .await;
     if view.borrow().generation != generation {
         let _ = call("cancel_capture", json!({"token":token})).await;
         return Ok(());
     }
     if let Err(error) = result {
+        interruption::close_input();
         view.borrow_mut().conversation.close();
         view.borrow_mut().native_manual = false;
         view.borrow_mut().capture_token = None;
         view.borrow_mut().local_phase = None;
         return Err(error);
+    }
+    if continuous {
+        interruption::route_input(&token);
     }
     Ok(())
 }
@@ -2208,6 +2422,11 @@ async fn browser_voice(view: Shared) -> Result<(), String> {
             "Waiting for OS keychain access. Check for a system permission prompt, then try again."
                 .into(),
         );
+    }
+    if view.borrow().snapshot.settings.voice_provider == "local"
+        && !view.borrow().snapshot.stt_ready
+    {
+        return Err("Local recognition isn’t ready. Open Settings → App and reconnect.".into());
     }
     if let Some(error) = interaction::voice_setup_error(
         view.borrow().snapshot.stt_ready,
@@ -2680,6 +2899,9 @@ pub fn start() -> Result<(), JsValue> {
         apply_theme(hue);
     });
     let target = view.clone();
+    on(element("codex-voice").as_ref(), "change", |_| {
+        show_stt_fields()
+    });
     on(element("stt-provider").as_ref(), "change", |_| {
         show_stt_fields();
     });
@@ -2998,14 +3220,28 @@ pub fn start() -> Result<(), JsValue> {
         }
         settings.hue = input("hue").value().parse().unwrap_or(192);
         settings.voice_id = select("voice").value();
-        settings.voice_provider = select("provider").value();
+        if !target.borrow().snapshot.connected_mode || settings.voice_provider != "local" {
+            settings.voice_provider = select("provider").value();
+        }
         settings.voice_name = element("voice-value").text_content().unwrap_or_default();
         if settings.voice_id.is_empty() {
             settings.voice_name.clear();
         }
         settings.speech_language = select("speech-language").value();
         settings.stt_provider = select("stt-provider").value();
+        settings.codex_voice = input("codex-voice").checked();
         settings.memory_enabled = input("memory").checked();
+        if !element("history-warning").has_attribute("hidden")
+            && !input("history-confirm").checked()
+        {
+            settings_navigation::reveal("memory-section");
+            message("Confirm the shorter history period before saving.");
+            let _ = input("history-confirm").focus();
+            return;
+        }
+        let period = select("conversation-history").value();
+        settings.conversation_history = period != "off";
+        settings.history_days = period.parse().unwrap_or(0);
         settings.session_control = if input("session-direct").checked() {
             "when_asked"
         } else if input("session-confirm").checked() {
@@ -3164,6 +3400,7 @@ pub fn start() -> Result<(), JsValue> {
         });
     });
     notes_panel::install();
+    notes_panel::install_history(view.clone());
     interruption::install(&view);
     on(element("reset-memory").as_ref(), "click", |_| {
         let _ = element("reset-memory-confirm").remove_attribute("hidden");
@@ -3317,7 +3554,7 @@ pub fn start() -> Result<(), JsValue> {
     capture_callback.forget();
     let target = view.clone();
     let first = Rc::new(RefCell::new(true));
-    let tick = Closure::<dyn FnMut()>::new(move || {
+    let tick = Closure::<dyn FnMut(bool)>::new(move |notified: bool| {
         {
             let mut v = target.borrow_mut();
             let now = js_sys::Date::now();
@@ -3328,8 +3565,27 @@ pub fn start() -> Result<(), JsValue> {
                         v.snapshot.wake["phase"].as_str(),
                         Some("listening" | "capturing")
                     );
-            let interval = if fast { 200. } else { 500. };
-            if v.polling || (now >= v.last_poll_at && now - v.last_poll_at < interval) {
+            // Check each existing tick only while waiting for the opening
+            // sentence. Do not poll rapidly through long jobs or idle time.
+            let opening = v.voice_pending
+                && v.reply_timing.synthesis.is_none()
+                && v.reply_timing
+                    .submitted
+                    .is_some_and(|t| conversation_now() - t < 10_000.);
+            let interval = if opening {
+                0.
+            } else if fast {
+                200.
+            } else {
+                500.
+            };
+            // A reply event can arrive while a stale snapshot is in flight.
+            // Coalesce signals and refresh immediately after the pending read.
+            if v.polling {
+                v.opening_pending |= notified;
+                return;
+            }
+            if !notified && now >= v.last_poll_at && now - v.last_poll_at < interval {
                 return;
             }
             v.last_poll_at = now;
@@ -3502,6 +3758,47 @@ pub fn start() -> Result<(), JsValue> {
                         let ready = ready || speakers::recording();
                         let _ = call("wake_activity", json!({"ready":ready})).await;
                     }
+                    if snapshot.connected_mode && element("connected-voice").has_attribute("hidden")
+                    {
+                        for id in [
+                            "setup-open",
+                            "codex-voice-row",
+                            "codex-fallback",
+                            "recognition-row",
+                            "deepgram-settings",
+                            "language-row",
+                        ] {
+                            let _ = element(id).set_attribute("hidden", "");
+                        }
+                        for id in ["connected-voice", "connected-status"] {
+                            let _ = element(id).remove_attribute("hidden");
+                        }
+                        if snapshot.settings.voice_provider == "local" {
+                            let _ = element("panel").set_attribute("data-local-voice", "");
+                            element("settings-category-codex").set_text_content(Some("Local"));
+                            element("connected-voice").set_text_content(Some("Local mode · MLX Whisper recognises English on this Mac. Samantha speaks your replies."));
+                            element("connected-status").set_text_content(Some("Local mode uses Ollama on this Mac. If it stops, open Ollama and reconnect. Your questions stay on this Mac."));
+                            element("retry").set_text_content(Some("Reconnect to Ollama"));
+                            for (id, text) in [
+                                ("voice-summary", "English · Samantha"),
+                                ("connection-summary", "On this Mac"),
+                            ] {
+                                element(id).set_text_content(Some(text));
+                            }
+                            let preview = element("preview-voice");
+                            let _ = preview.set_attribute("aria-label", "Preview Samantha");
+                            preview.set_text_content(Some("Preview Samantha"));
+                            element("wake-privacy").set_text_content(Some(
+                                "Listen for the wake phrase and recognise speech on this Mac.",
+                            ));
+                            element("followup-privacy").set_text_content(Some("After each reply, listen briefly on this Mac. Say “That’s all” or press Escape to stop."));
+                            element("interrupt-description").set_text_content(Some("Keep the microphone on while notdot speaks. Say “Stop” or “Actually…” without the wake phrase. This Mac processes your interruption."));
+                            element("notes-privacy").set_text_content(Some("Say “Make a shopping list” or “Take a note”. This Mac transcribes your dictation and stores your notes."));
+                            let _ = element("local-model-info").remove_attribute("hidden");
+                        } else {
+                            element("retry").set_text_content(Some("Sign in with ChatGPT"));
+                        }
+                    }
                     let speak = {
                         let v = target.borrow();
                         if v.recording.is_some() {
@@ -3533,6 +3830,11 @@ pub fn start() -> Result<(), JsValue> {
                     )));
                     let _ = element("authorize-key")
                         .toggle_attribute_with_force("hidden", snapshot.key_authorized);
+                    let status = element("codex-voice-status");
+                    let line = snapshot.codex_voice_status.as_deref().unwrap_or_default();
+                    if status.text_content().as_deref() != Some(line) {
+                        status.set_text_content(Some(line));
+                    }
                     if !element("authorize-stt-key").has_attribute("disabled") {
                         element("stt-key-status").set_text_content(Some(if snapshot.stt_ready && snapshot.settings.stt_provider=="deepgram" {"Deepgram is ready."}else{"Already saved a Deepgram key? Allow access above. Otherwise, enter a new key."}));
                     }
@@ -3864,6 +4166,7 @@ pub fn start() -> Result<(), JsValue> {
                             }
                         });
                     }
+                    let mut text_changed = false;
                     let stream_error = {
                         let mut v = target.borrow_mut();
                         if v.voice_pending && v.snapshot.speech.turn == v.reply_turn {
@@ -3877,11 +4180,12 @@ pub fn start() -> Result<(), JsValue> {
                                 if !v.speech_pipeline.idle() {
                                     v.speech_stream += 1;
                                     for (url, _) in v.speech_pipeline.drain() {
-                                        let _ = web_sys::Url::revoke_object_url(&url);
+                                        speech_stream::release_clip(&url);
                                     }
                                 }
                                 None
                             } else {
+                                text_changed = v.speech_queue.changed(&speech.text, speech.done);
                                 v.speech_queue
                                     .update(&speech.text, speech.done)
                                     .err()
@@ -3891,6 +4195,9 @@ pub fn start() -> Result<(), JsValue> {
                             None
                         }
                     };
+                    if text_changed {
+                        wake_speech(&target);
+                    }
                     if let Some(error) = stream_error {
                         stop_audio(&target);
                         message(error);
@@ -3901,6 +4208,10 @@ pub fn start() -> Result<(), JsValue> {
                             v.local_phase = Some("synthesizing");
                             v.generation
                         };
+                        if target.borrow().snapshot.settings.voice_provider == "local" {
+                            let current = target.borrow().snapshot.clone();
+                            interruption::tick(&target, &current);
+                        }
                         let voice_target = target.clone();
                         spawn_local(async move {
                             let result = stream_speech(voice_target.clone(), generation).await;
@@ -3921,6 +4232,9 @@ pub fn start() -> Result<(), JsValue> {
                                     let ended = v.audio.as_ref().is_some_and(|audio| audio.ended());
                                     v.conversation
                                         .after_reply(conversation_now(), enabled, ended);
+                                    if !v.conversation.active() {
+                                        interruption::close_input();
+                                    }
                                     drop(v);
                                     // Release interruption listening as the
                                     // reply ends, not at the next poll.
@@ -3932,13 +4246,22 @@ pub fn start() -> Result<(), JsValue> {
                 }
                 Err(e) => message(e),
             }
-            target.borrow_mut().polling = false;
+            let mut v = target.borrow_mut();
+            v.polling = false;
+            if std::mem::take(&mut v.opening_pending) {
+                retry_opening();
+            }
         });
     });
     window().set_interval_with_callback_and_timeout_and_arguments_0(
         tick.as_ref().unchecked_ref(),
         100,
     )?;
+    // The interval remains a fallback if the event subscription fails.
+    let opening = listen_opening(tick.as_ref().unchecked_ref());
+    spawn_local(async move {
+        let _ = JsFuture::from(opening).await;
+    });
     tick.forget();
     onboarding::install(&view);
     animate(canvas, view)?;
@@ -4266,7 +4589,7 @@ fn animate(canvas: HtmlCanvasElement, view: Shared) -> Result<(), JsValue> {
             {
                 v.last_mode = mode;
                 v.last_report = now;
-                let report = json!({"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"capture_feedback_events":v.capture_feedback_events});
+                let report = json!({"reply_timing":v.reply_timing.report(),"first_clip":serde_wasm_bindgen::from_value::<Value>(speech_stream::first_clip_stats()).ok(),"playback":serde_wasm_bindgen::from_value::<Value>(playback_stats()).ok(),"mode":mode.name(),"reduced":reduced,"rms":level.rms,"metered":level.metered,"frames":v.frames,"peak_speaking_rms":v.peak_speaking_rms,"goodbye_events":v.goodbye_events,"capture_feedback_events":v.capture_feedback_events});
                 spawn_local(async move {
                     let _ = call("report_visual", json!({"report":report})).await;
                 });
@@ -4494,4 +4817,24 @@ async fn review_memories() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[test]
+fn reply_timing_only_counts_completed_stages() {
+    let mut timing = ReplyTiming {
+        submitted: Some(100.0),
+        accepted: Some(160.0),
+        synthesis: Some(1100.0),
+        ..Default::default()
+    };
+    assert_eq!(timing.report()["answer_ms"], 1000);
+    assert!(timing.report()["synthesis_ms"].is_null());
+    timing.received = Some(1420.0);
+    timing.prepared = Some(1430.);
+    timing.play_requested = Some(1530.);
+    timing.playing = Some(1560.0);
+    assert_eq!(
+        timing.report(),
+        json!({"submit_ms":60,"accepted_to_synthesis_ms":940,"answer_ms":1000, "synthesis_ms":320, "clip_setup_ms":10,"interrupt_setup_ms":100,"player_ms":30,"playback_startup_ms":140})
+    );
 }

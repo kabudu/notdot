@@ -20,11 +20,22 @@ use tokio_tungstenite::{
 };
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct StreamStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_decode_ms: Option<u64>,
+    /// Hybrid interruption only. True when local Whisper supplied the final words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_verified: Option<bool>,
+    /// Present for short-command checks. True only for a Miskal stop.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub miskal_stop: Option<bool>,
     pub audio_chunks: u64,
     pub partial_events: u64,
     pub committed_segments: u64,
     pub first_audio_ms: u64,
     pub first_partial_ms: u64,
+    /// Final recognition only. Do not retain individual words or scores.
+    #[serde(default)]
+    pub uncertain: bool,
 }
 #[async_trait]
 pub trait StreamingTranscriber: Send {

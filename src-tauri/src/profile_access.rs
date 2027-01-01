@@ -132,6 +132,10 @@ pub async fn bind_capture(
         state
             .generation
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        #[cfg(debug_assertions)]
+        if let Some(session) = state.direct.lock().await.take() {
+            session.stop().await;
+        }
         // Previous subscriptions are generation gated; private model processes remain
         // attached to their own context, never reused by the next speaker.
         if let Some(bridge) = old.bridge.lock().await.take() {
@@ -143,6 +147,7 @@ pub async fn bind_capture(
         *state.identity.lock().expect("voice identity") = Some(identity.clone());
         {
             let mut s = state.snapshot.lock().await;
+            s.pending_exchange = None;
             s.reply.clear();
             s.request_id = None;
             s.speech = Default::default();
@@ -217,6 +222,10 @@ pub fn spawn_revocation_watch(state: Arc<AppState>) {
             state
                 .generation
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            #[cfg(debug_assertions)]
+            if let Some(session) = state.direct.lock().await.take() {
+                session.stop().await;
+            }
             let active = state.snapshot.lock().await.active_turn.clone();
             if let Some(bridge) = context.bridge.lock().await.take() {
                 if let (Some(thread), Some(turn)) = (context.thread_id.lock().await.clone(), active)
@@ -228,6 +237,7 @@ pub fn spawn_revocation_watch(state: Arc<AppState>) {
             *state.identity.lock().expect("voice identity") = None;
             let mut snapshot = state.snapshot.lock().await;
             snapshot.active_turn = None;
+            snapshot.pending_exchange = None;
             snapshot.reply.clear();
             snapshot.speech = Default::default();
             snapshot.phase = "idle".into();

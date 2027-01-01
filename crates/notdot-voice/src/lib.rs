@@ -33,9 +33,22 @@ pub struct ProviderInfo {
     pub name: &'static str,
     pub streaming_transcription: bool,
 }
-/// Implement this interface and register a factory to add a backend. No frontend protocol changes required.
+/// Receives ordered bytes on successful HTTP responses only.
+pub type SpeechSink<'a> = dyn Fn(&[u8]) -> Result<(), VoiceError> + Send + Sync + 'a;
 #[async_trait]
 pub trait VoiceBackend: Send + Sync {
+    /// A streaming backend delivers ordered MP3 chunks from the same request.
+    /// Other providers keep their normal complete-clip path.
+    async fn speech_chunks(
+        &self,
+        text: &str,
+        voice: &str,
+        previous: Option<&str>,
+        _sink: Option<&SpeechSink<'_>>,
+    ) -> Result<AudioClip, VoiceError> {
+        self.synthesize_after(text, voice, previous).await
+    }
+
     fn info(&self) -> ProviderInfo;
     async fn usage(&self) -> Result<UsageReport, VoiceError> {
         Err(VoiceError::new(
@@ -153,7 +166,14 @@ fn valid_id(id: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
-async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, VoiceError> {
+async fn body(response: reqwest::Response, limit: usize) -> Result<Vec<u8>, VoiceError> {
+    read_body(response, limit, None).await
+}
+async fn read_body(
+    mut response: reqwest::Response,
+    limit: usize,
+    sink: Option<&SpeechSink<'_>>,
+) -> Result<Vec<u8>, VoiceError> {
     let status = response.status();
     let limit = if status.is_success() {
         limit
@@ -180,6 +200,12 @@ async fn body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>, 
             } else {
                 usage::response_error(status.as_u16(), &[])
             });
+        }
+        if status.is_success()
+            && let Some(push) = sink
+            && !chunk.is_empty()
+        {
+            push(&chunk)?;
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -398,6 +424,15 @@ impl VoiceBackend for ElevenLabs {
         voice: &str,
         previous: Option<&str>,
     ) -> Result<AudioClip, VoiceError> {
+        self.speech_chunks(text, voice, previous, None).await
+    }
+    async fn speech_chunks(
+        &self,
+        text: &str,
+        voice: &str,
+        previous: Option<&str>,
+        sink: Option<&SpeechSink<'_>>,
+    ) -> Result<AudioClip, VoiceError> {
         if !valid_id(voice) {
             return Err("Choose a voice in Settings".into());
         }
@@ -413,9 +448,17 @@ impl VoiceBackend for ElevenLabs {
         {
             request["previous_text"] = previous.into();
         }
+        let suffix = if sink.is_some() {
+            "/stream?output_format=mp3_44100_128"
+        } else {
+            ""
+        };
         let response = self
             .client
-            .post(format!("{}/v1/text-to-speech/{voice}", self.endpoint))
+            .post(format!(
+                "{}/v1/text-to-speech/{voice}{suffix}",
+                self.endpoint
+            ))
             .header("xi-api-key", self.key.clone())
             .json(&request)
             .send()
@@ -427,7 +470,7 @@ impl VoiceBackend for ElevenLabs {
                 )
             })?;
         Ok(AudioClip {
-            bytes: body(response, 20_000_000).await?,
+            bytes: read_body(response, 20_000_000, sink).await?,
             mime: "audio/mpeg".into(),
         })
     }
@@ -511,6 +554,80 @@ mod tests {
         );
         assert!(p.voices(&"x".repeat(201), None).await.is_err());
         assert!(provider("missing", "".into(), http_client().unwrap()).is_err());
+    }
+    #[tokio::test]
+    async fn stream_delivers_before_completion_and_never_plays_error_bodies() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for success in [true, false] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let task = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut req = Vec::new();
+                while !req.ends_with(b"\r\n\r\n") {
+                    req.push(socket.read_u8().await.unwrap());
+                }
+                assert!(req.starts_with(
+                    b"POST /v1/text-to-speech/voice1/stream?output_format=mp3_44100_128 "
+                ));
+                let size = String::from_utf8_lossy(&req)
+                    .to_lowercase()
+                    .lines()
+                    .find_map(|s| {
+                        s.strip_prefix("content-length: ")
+                            .map(|n| n.parse::<usize>().unwrap())
+                    })
+                    .unwrap();
+                socket.read_exact(&mut vec![0; size]).await.unwrap();
+                let status = if success { "200 OK" } else { "403 Forbidden" };
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc"
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                if success {
+                    assert_eq!(
+                        tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv())
+                            .await
+                            .unwrap()
+                            .unwrap(),
+                        b"abc"
+                    );
+                }
+                socket.write_all(b"def").await.unwrap();
+                rx
+            });
+            let p = ElevenLabs {
+                key: sensitive_key("fake").unwrap(),
+                client: http_client().unwrap(),
+                endpoint: format!("http://{addr}"),
+                language: None,
+            };
+            let result = p
+                .speech_chunks(
+                    "Hi",
+                    "voice1",
+                    None,
+                    Some(&|part: &[u8]| {
+                        tx.send(part.to_vec()).unwrap();
+                        Ok(())
+                    }),
+                )
+                .await;
+            let mut rx = task.await.unwrap();
+            if success {
+                assert_eq!(result.unwrap().bytes, b"abcdef");
+                assert_eq!(rx.try_recv().unwrap(), b"def");
+            } else {
+                assert!(result.is_err());
+                assert!(rx.try_recv().is_err());
+            }
+        }
     }
     #[tokio::test]
     async fn sentence_context_is_sent_as_previous_text_and_never_spoken() {

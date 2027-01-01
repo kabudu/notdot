@@ -61,17 +61,25 @@ pub(crate) fn is_goodbye(text: &str) -> bool {
     if text.len() > 128 {
         return false;
     }
-    let text = text
-        .trim()
-        .trim_end_matches(['.', '!', '?'])
-        .replace('’', "'")
-        .to_lowercase();
+    // Whisper may split a polite ending into two sentences. Only accept a
+    // complete closing utterance. A quoted example or a longer request stays intact.
+    let words = text.to_lowercase().replace(['’', '‘', 'ʼ'], "'");
+    let words = words
+        .split(|c: char| c.is_whitespace() || matches!(c, '.' | ',' | '!' | '?' | '…' | '—' | '-'))
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let words = match words.as_slice() {
+        ["ok" | "okay" | "thanks", rest @ ..] => rest,
+        other => other,
+    };
+    let rest = match words {
+        ["that's" | "thats", "all", rest @ ..] | ["that", "is" | "'s", "all", rest @ ..] => rest,
+        _ => return false,
+    };
+    let rest = rest.strip_prefix(&["for", "now"]).unwrap_or(rest);
     matches!(
-        text.split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .as_str(),
-        "that's all" | "thats all" | "that is all"
+        rest,
+        [] | ["thanks"] | ["thank", "you"] | ["that's" | "thats", "all"]
     )
 }
 #[cfg(test)]
@@ -119,6 +127,10 @@ mod tests {
             "  that's   all! ",
             "Thats all",
             "that is all",
+            "That’s all. Thanks.",
+            "Okay, that's all for now, thank you.",
+            "That 's all…",
+            "That's all, that's all.",
         ] {
             assert!(is_goodbye(text), "{text}");
         }
@@ -128,6 +140,9 @@ mod tests {
             "Remember the phrase that's all",
             "Is that all?",
             "Say that's all",
+            "That’s all for now, remind me tomorrow",
+            "That’s all thanks to the team",
+            "“That’s all”",
             "that's all, and one more thing",
         ] {
             assert!(!is_goodbye(text), "{text}");

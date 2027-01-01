@@ -6,6 +6,9 @@ pub(crate) struct SpeechQueue {
     done: bool,
 }
 impl SpeechQueue {
+    pub(crate) fn changed(&self, text: &str, done: bool) -> bool {
+        self.done != done || self.text != text
+    }
     pub(crate) fn update(&mut self, text: &str, done: bool) -> Result<(), &'static str> {
         if text.len() > 64_000 {
             return Err("The spoken reply exceeded its size limit");

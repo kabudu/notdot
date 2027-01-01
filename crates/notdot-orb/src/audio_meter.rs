@@ -103,6 +103,9 @@ impl Meter {
     }
     /// A short, local activation cue; never uses a voice provider.
     pub fn wake_cue(&mut self) -> Result<(), JsValue> {
+        self.capture_cue(false)
+    }
+    pub fn capture_cue(&mut self, followup: bool) -> Result<(), JsValue> {
         self.unlock()?;
         let context = self.context.as_ref().expect("audio context initialized");
         let tone = |level: f32| -> Result<_, JsValue> {
@@ -124,13 +127,19 @@ impl Meter {
         let (cue, volume) = tone(0.)?;
         // Start silent and rise briefly: a step to full level ticks audibly.
         // Explicit events keep the shape the same on every Web Audio engine.
+        if followup {
+            cue.frequency().set_value_at_time(580., start)?;
+            cue.frequency()
+                .linear_ramp_to_value_at_time(880., start + 0.095)?;
+        }
         let gain = volume.gain();
         let [(silent, at), rise, fall] = cue_envelope(start);
         gain.set_value_at_time(silent, at)?;
         gain.linear_ramp_to_value_at_time(rise.0, rise.1)?;
-        gain.linear_ramp_to_value_at_time(fall.0, fall.1)?;
+        let extra = if followup { 0.07 } else { 0. };
+        gain.linear_ramp_to_value_at_time(fall.0, fall.1 + extra)?;
         cue.start_with_when(start)?;
-        cue.stop_with_when(start + CUE_STOP)?;
+        cue.stop_with_when(start + CUE_STOP + extra)?;
         Ok(())
     }
     fn analyser(context: &AudioContext) -> Result<AnalyserNode, JsValue> {

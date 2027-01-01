@@ -31,29 +31,19 @@ struct Inner {
     session: Session,
 }
 
-fn load(path: &Path) -> Result<Notebook, String> {
-    // Temporary files only remain if a save was interrupted before its
-    // rename; the previous complete notebook is still at `path`.
-    crate::file_dialog::remove_stale_temps(path);
-    match std::fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Notebook::default()),
-        Ok(m) if !m.file_type().is_file() => {
-            return Err("Your notes file is not a regular file, so notes are unavailable.".into());
-        }
-        _ => {}
-    }
-    let bytes = crate::file_dialog::read_bounded(path, notes::MAX_FILE_BYTES).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::FileTooLarge {
-            "Your notes file is too large to open. It was left unchanged.".to_string()
-        } else {
-            format!("Your notes could not be read: {e}")
-        }
-    })?;
-    let book: Notebook = serde_json::from_slice(&bytes)
+fn parse(bytes: &[u8]) -> Result<Notebook, String> {
+    let book: Notebook = serde_json::from_slice(bytes)
         .map_err(|_| "Your notes file could not be read. It was left unchanged.".to_string())?;
     book.validate()
         .map_err(|e| format!("{e}. Your notes file was left unchanged."))?;
     Ok(book)
+}
+fn load(path: &Path) -> Result<Notebook, String> {
+    crate::persistence::read(path, "notes", notes::MAX_FILE_BYTES)?
+        .as_deref()
+        .map(parse)
+        .transpose()
+        .map(Option::unwrap_or_default)
 }
 
 /// Durably replace the notebook file. `Unconfirmed` means the new notebook is
@@ -67,7 +57,7 @@ pub fn save_file(path: &Path, book: &Notebook) -> Result<(), crate::file_dialog:
             "your notes are too large; delete a note first".into(),
         ));
     }
-    crate::file_dialog::write_atomic(path, &bytes)
+    crate::persistence::write(path, "notes", &bytes).map_err(WriteError::NotWritten)
 }
 async fn save_async(path: &Path, book: &Notebook) -> Result<(), crate::file_dialog::WriteError> {
     let path = path.to_owned();
@@ -102,7 +92,13 @@ fn settle(
 
 impl Notes {
     pub fn open(path: PathBuf) -> Self {
-        let book = load(&path);
+        crate::file_dialog::remove_stale_temps(&path);
+        let book = crate::persistence::migrate(&path, "notes", notes::MAX_FILE_BYTES, |bytes| {
+            parse(bytes).map(|_| ())
+        })
+        .and_then(|b| b.as_deref().map(parse).transpose())
+        .map(Option::unwrap_or_default);
+        let path = path.with_extension("sqlite3");
         Self {
             path,
             state: Mutex::new(Inner {
@@ -309,6 +305,27 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn existing_list_keeps_ids_items_and_revision_after_upgrade() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = Notes::open(dir.path().join("fixture.json"));
+        source
+            .command("create a list called Groceries with milk, eggs")
+            .await
+            .unwrap();
+        let original = serde_json::to_vec(&source.snapshot().await.unwrap()).unwrap();
+        let old = dir.path().join("notes.json");
+        std::fs::write(&old, &original).unwrap();
+        for _ in 0..2 {
+            let upgraded = Notes::open(old.clone());
+            assert_eq!(
+                serde_json::to_vec(&upgraded.snapshot().await.unwrap()).unwrap(),
+                original
+            );
+            assert!(!old.exists());
+        }
+    }
+
+    #[tokio::test]
     async fn notebooks_survive_restart_and_failed_saves_change_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("notes.json");
@@ -334,7 +351,11 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                std::fs::metadata(notes.path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
                 0o600
             );
             // A save that cannot complete leaves the notebook as it was.
@@ -346,7 +367,7 @@ mod tests {
             std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(reply.contains("could not be saved"), "{reply}");
             assert_eq!(notes.snapshot().await.unwrap().notes[0].items.len(), 3);
-            assert_eq!(load(&path).unwrap().notes[0].items.len(), 3);
+            assert_eq!(load(notes.path()).unwrap().notes[0].items.len(), 3);
         }
     }
 
@@ -438,8 +459,7 @@ mod tests {
                 "Created a list called Linux voice test with 3 items: apples, bread and oat milk."
             )
         );
-        let saved: Notebook =
-            serde_json::from_slice(&std::fs::read(context.notes.path()).unwrap()).unwrap();
+        let saved: Notebook = load(context.notes.path()).unwrap();
         assert_eq!(saved.notes.len(), 1);
         assert_eq!(saved.notes[0].title, "Linux voice test");
         assert_eq!(

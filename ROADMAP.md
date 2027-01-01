@@ -35,6 +35,18 @@ Completed work and the next additions planned for notdot. Priorities may change 
 - **Take back control instantly.** Pause notdot’s clicks and typing as soon as you use your mouse or keyboard. Resume only when you ask.
 - **Screen-aware conversation.** Ask “What does this error mean?” and choose which window to share. Show when sharing is active and make it easy to stop.
 
+## Choose where notdot runs
+
+We plan to offer three modes with the same orb, personality and controls.
+
+| Mode | Where your conversation goes |
+| --- | --- |
+| Codex | Codex answers you. Your chosen speech services recognise your voice and read replies aloud. |
+| Hybrid | Your computer listens and speaks. Codex receives the words and any context you choose to share. |
+| Fully local | Your computer handles speech, answers and memory. No cloud account or voice keys required. |
+
+In Fully local mode, a missing model should prompt you to set it up. Your conversations should never switch to a cloud service automatically. Tools that need the internet or a Codex chat should stay off until you explicitly choose to leave that mode. The same permissions and separate memories for each person should apply throughout.
+
 ## More voice choices
 
 Changing the speech service should keep your chosen Codex model, conversation and memories. Speech recognition and spoken replies should remain separate choices.
@@ -46,7 +58,7 @@ Changing the speech service should keep your chosen Codex model, conversation an
 | Consistent setup across providers | Save a key securely, choose and preview a voice, and understand which service handles each part of the conversation. | Alongside new providers |
 | Clearer usage information | Show separate recognition and speech usage where the provider supplies it. Let you choose any fallback before switching services or spending more. | Next |
 | [Voice through your ChatGPT plan](docs/research/openai-voice.md) | Explore using your existing allowance for speech recognition and spoken replies without extra keys. This depends on what OpenAI supports for other apps. Ask before using a separately billed service. | Exploring |
-| Local speech options | Explore recognising speech and speaking replies on your computer. Codex still handles the conversation; this is not a promise of a fully offline assistant. | Exploring |
+| Local speech options | Compare on-device recognition and voices for Hybrid and Fully local modes, including how well they handle interruptions. | Exploring |
 
 A new backend needs streaming where supported, reliable cancellation, clear errors and platform tests. A service that cannot report usage should say so rather than display an invented balance.
 

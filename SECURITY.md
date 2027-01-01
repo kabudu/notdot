@@ -20,4 +20,6 @@ The installed authenticated Codex runtime and connected providers have their own
 
 See the [27 October security review](docs/validation/2026-10-27-security-review.md) for scope, fixed findings, actual-runtime probes and remaining release gates. Companion chats disable local coding/control tools and require human review for connected-tool writes; approval requests that notdot cannot present are denied. This does not make third-party tools or their read-only annotations trustworthy by itself.
 
+Experimental Codex recognition sends a completed recording, including dictated notes, to Astra via the installed Codex runtime using ChatGPT sign-in. It uses a temporary WAV in the system temporary directory. Normal completion and cancellation remove it. A process crash may leave temporary files. The ephemeral transcription thread has no companion tools. Treat transcripts as fallible. Keep confirmations on for sensitive changes.
+
 Deepgram Flux recognition is English-only and uses a separate native keychain entry. Speech recognition and spoken replies can use different providers. No premium hints or second transcription pass is enabled.
