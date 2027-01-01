@@ -2,7 +2,7 @@
 
 A real conversation with notdot, recorded on 8 November 2026. Say “Hey Ava”, ask your question, then ask a follow-up without repeating the wake phrase. Say “That’s all” to stop.
 
-[Watch with captions](site-assets/demo/notdot-demo-captioned.mp4) · [Watch on the website](https://kabudu.github.io/notdot/#demo)
+[Watch with captions](site-assets/demo/notdot-demo-captioned.mp4) · [Watch on the website](https://notdot.deliberium.ai/#demo)
 
 ## Transcript
 

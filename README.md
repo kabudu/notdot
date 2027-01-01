@@ -79,7 +79,7 @@ Bug reports, documentation improvements and focused pull requests are welcome. S
 | Everyday settings | [Settings guide](docs/settings.md) |
 | Build and development instructions | [Developer guide](docs/guide.md) |
 | Changes between versions | [Changelog](CHANGELOG.md) |
-| Website | [notdot website](https://kabudu.github.io/notdot/) |
+| Website | [notdot website](https://notdot.deliberium.ai/) |
 
 ## Licence
 

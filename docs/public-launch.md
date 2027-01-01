@@ -9,7 +9,7 @@ Preparation does not change repository visibility or enable automation. The curr
 - [ ] Review full Git history and tracked assets for secrets, personal data and redistribution rights.
 - [ ] Complete per-platform binary licence inventories and existing native acceptance/release gates before binary publication.
 - [ ] Explicit owner decision to make the repository public and enable the intended Actions workflows.
-- [ ] Configure Pages to deploy from `master` / `/docs`, then verify https://kabudu.github.io/notdot/ including mobile, media, captions and links. Pages deployment itself uses Actions infrastructure, even for branch publication.
+- [ ] Deploy the website to Cloudflare Pages from `master`, then verify https://notdot.deliberium.ai/ including mobile, media, captions and links. Pages deployment itself uses Actions infrastructure, even for branch publication.
 - [ ] Set the repository homepage to the verified live site; verify README metadata and all links from the public default branch.
 
 ## Preview the website locally
